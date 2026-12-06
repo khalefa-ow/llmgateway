@@ -1,0 +1,119 @@
+"""``llmgateway quote MODEL`` — list routes for a model, cheapest first."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+from llmgateway.catalog import JsonFetcher
+from llmgateway.selector import DEFAULT_PROVIDERS, NoOfferError, RouteSelector, SelectionPolicy
+
+
+def load_env_file(path: str | Path) -> int:
+    """Load KEY=VALUE lines into os.environ without overriding existing variables."""
+
+    file = Path(path)
+    if not file.is_file():
+        return 0
+    loaded = 0
+    for line in file.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.removeprefix("export ").split("=", 1)
+        key, value = key.strip(), value.strip().strip("\"'")
+        if value and key not in os.environ:
+            os.environ[key] = value
+            loaded += 1
+    return loaded
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="llmgateway")
+    sub = parser.add_subparsers(dest="command", required=True)
+    quote = sub.add_parser("quote", help="rank routes for a model by estimated cost")
+    quote.add_argument("model", help="model name, or a regular expression with --regex")
+    quote.add_argument("--regex", action="store_true", help="MODEL is a case-insensitive regex searched in model ids")
+    quote.add_argument("--all", action="store_true", help="no filters: every provider, host, quantization, variant, key")
+    quote.add_argument("--limit", type=int, default=0, help="show only the N cheapest (per group with --group-by-quant)")
+    quote.add_argument("--group-by-quant", action="store_true", help="one section per quantization, cheapest group first")
+    quote.add_argument("--input-tokens", type=int, default=1000)
+    quote.add_argument("--output-tokens", type=int, default=200)
+    quote.add_argument(
+        "--providers", default=",".join(DEFAULT_PROVIDERS), help="comma list, or 'all'"
+    )
+    quote.add_argument("--ignore-credentials", action="store_true", help="include routes without API keys")
+    quote.add_argument("--allow-quantized", action="store_true", help="include fp4/int4/fp6/int8 endpoints")
+    quote.add_argument("--allow-variant", action="append", default=[], help="e.g. free, batch")
+    quote.add_argument("--refresh", action="store_true", help="bypass the catalog TTL cache")
+    quote.add_argument("--show-rejected", action="store_true")
+    quote.add_argument("--json", action="store_true")
+    quote.add_argument("--env-file", default=".env", help="loaded if present; never overrides the environment")
+    args = parser.parse_args(argv)
+    load_env_file(args.env_file)
+
+    policy = SelectionPolicy(
+        providers=None if args.providers == "all" else tuple(p.strip() for p in args.providers.split(",")),
+        require_credentials=not args.ignore_credentials,
+        excluded_quantizations=frozenset() if args.allow_quantized else SelectionPolicy().excluded_quantizations,
+        allowed_variants=frozenset(args.allow_variant),
+        input_tokens=args.input_tokens,
+        output_tokens=args.output_tokens,
+    )
+    if args.all:
+        policy = replace(
+            policy, providers=None, require_credentials=False,
+            excluded_quantizations=frozenset(), allow_any_variant=True,
+        )
+    fetcher = JsonFetcher(ttl_seconds=0 if args.refresh else 24 * 3600)
+    selector = RouteSelector(policy=policy, fetcher=fetcher)
+    accepted, rejected = selector.candidates(args.model, regex=args.regex)
+    groups: dict[str, list] = {}
+    for item in accepted:  # accepted is already cheapest-first, so groups keep that order
+        groups.setdefault(item.offer.quantization or "none/unknown", []).append(item)
+    if args.group_by_quant:
+        groups = {name: items[: args.limit] if args.limit else items for name, items in groups.items()}
+        accepted = [item for items in groups.values() for item in items]
+    elif args.limit:
+        accepted = accepted[: args.limit]
+
+    if args.json:
+        print(json.dumps({
+            "model": args.model,
+            **({"groups": {n: [{**r.offer.to_dict(), "estimated_cost": r.estimated_cost} for r in i]
+                           for n, i in groups.items()}} if args.group_by_quant else {}),
+            "offers": [{**r.offer.to_dict(), "estimated_cost": r.estimated_cost} for r in accepted],
+            "rejected": [{**o.to_dict(), "reason": why} for o, why in rejected] if args.show_rejected else [],
+        }, indent=2))
+        return 0 if accepted else 1
+
+    def row(offer, cost: str, note: str = "") -> str:
+        return (
+            f"{cost:>12}  {offer.input_cost_per_token * 1e6:>8.3f}  {offer.output_cost_per_token * 1e6:>8.3f}"
+            f"  {(offer.quantization or '-'):<8} {offer.route:<10} {offer.provider:<24} {offer.model_id} {note}"
+        )
+
+    print(f"{'est. $/call':>12}  {'in $/M':>8}  {'out $/M':>8}  {'quant':<8} {'route':<10} {'provider':<24} model")
+    if args.group_by_quant:
+        for name, items in groups.items():
+            print(f"\n== quantization: {name} ({len(items)} shown, cheapest ${items[0].estimated_cost:.6f}/call)")
+            for item in items:
+                print(row(item.offer, f"{item.estimated_cost:.6f}"))
+    else:
+        for item in accepted:
+            print(row(item.offer, f"{item.estimated_cost:.6f}"))
+    if args.show_rejected:
+        for offer, why in rejected:
+            print(row(offer, "-", f"[{why}]"))
+    if not accepted:
+        print(f"\n{NoOfferError(args.model, rejected)}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

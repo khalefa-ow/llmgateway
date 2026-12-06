@@ -1,0 +1,316 @@
+"""Offline tests: catalogs are fixtures, transports are fakes. No network, no API keys."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from llmgateway import (
+    JsonFetcher,
+    JsonlTraceSink,
+    LiteLLMPriceSource,
+    LLMClient,
+    NoOfferError,
+    OpenRouterSource,
+    ResponseCache,
+    RouteSelector,
+    Tracer,
+    TransportResult,
+    parse_model_name,
+    parse_query,
+)
+from llmgateway.catalog import LITELLM_PRICES_URL, OPENROUTER_API
+
+OR_MODELS = {
+    "data": [
+        {"id": "deepseek/deepseek-chat", "canonical_slug": "deepseek/deepseek-chat-v3",
+         "context_length": 163840, "pricing": {"prompt": "0.0000003", "completion": "0.0000009"}},
+        {"id": "deepseek/deepseek-chat:free", "pricing": {"prompt": "0", "completion": "0"}},
+        {"id": "anthropic/claude-sonnet-4.5", "canonical_slug": "anthropic/claude-4.5-sonnet-20250929",
+         "pricing": {"prompt": "0.000003", "completion": "0.000015"}},
+        {"id": "openai/gpt-4o-mini", "pricing": {"prompt": "0.00000015", "completion": "0.0000006"}},
+    ]
+}
+OR_ENDPOINTS = {
+    "deepseek/deepseek-chat": [
+        {"tag": "deepinfra/fp4", "quantization": "fp4", "status": 0,
+         "pricing": {"prompt": "0.0000001", "completion": "0.0000002"}},
+        {"tag": "novita/fp8", "quantization": "fp8", "status": 0,
+         "pricing": {"prompt": "0.00000027", "completion": "0.0000004"}},
+        {"tag": "down-host", "status": -2, "pricing": {"prompt": "0", "completion": "0"}},
+    ],
+    "deepseek/deepseek-chat:free": [
+        {"tag": "chutes", "status": 0, "pricing": {"prompt": "0", "completion": "0"}},
+    ],
+    "anthropic/claude-sonnet-4.5": [
+        {"tag": "anthropic", "status": 0, "pricing": {"prompt": "0.000003", "completion": "0.000015"}},
+    ],
+    "openai/gpt-4o-mini": [
+        {"tag": "openai", "status": 0, "pricing": {"prompt": "0.00000015", "completion": "0.0000006"}},
+    ],
+}
+LITELLM_PRICES = {
+    "sample_spec": {"mode": "chat"},
+    "deepseek-chat": {"litellm_provider": "deepseek", "mode": "chat",
+                      "input_cost_per_token": 2.8e-7, "output_cost_per_token": 4.2e-7},
+    "deepseek/deepseek-chat": {"litellm_provider": "deepseek", "mode": "chat",
+                               "input_cost_per_token": 2.8e-7, "output_cost_per_token": 4.2e-7},
+    "claude-sonnet-4-5-20250929": {"litellm_provider": "anthropic", "mode": "chat",
+                                   "input_cost_per_token": 3e-6, "output_cost_per_token": 1.5e-5},
+    "gpt-4o-mini": {"litellm_provider": "openai", "mode": "chat",
+                    "input_cost_per_token": 1.5e-7, "output_cost_per_token": 6e-7},
+    "azure/gpt-4o-mini": {"litellm_provider": "azure", "mode": "chat",
+                          "input_cost_per_token": 1.0e-7, "output_cost_per_token": 5e-7},
+    "openrouter/openai/gpt-4o-mini": {"litellm_provider": "openrouter", "mode": "chat",
+                                      "input_cost_per_token": 1e-9, "output_cost_per_token": 1e-9},
+    "text-embedding-3-small": {"litellm_provider": "openai", "mode": "embedding",
+                               "input_cost_per_token": 2e-8, "output_cost_per_token": 0},
+}
+ALL_KEYS = {k: "x" for k in ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+                             "DEEPSEEK_API_KEY", "AZURE_API_KEY"]}
+
+
+def fake_get(url: str):
+    if url == f"{OPENROUTER_API}/models":
+        return OR_MODELS
+    if url == LITELLM_PRICES_URL:
+        return LITELLM_PRICES
+    prefix = f"{OPENROUTER_API}/models/"
+    if url.startswith(prefix) and url.endswith("/endpoints"):
+        return {"data": {"endpoints": OR_ENDPOINTS[url[len(prefix):-len("/endpoints")]]}}
+    raise AssertionError(f"unexpected url {url}")
+
+
+@pytest.fixture
+def selector(tmp_path):
+    fetcher = JsonFetcher(cache_dir=tmp_path / "catalog", get=fake_get)
+    return RouteSelector(
+        sources=[OpenRouterSource(fetcher), LiteLLMPriceSource(fetcher)], env=dict(ALL_KEYS)
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw", "key", "snapshot", "variant"),
+    [
+        ("claude-sonnet-4.5", "claude-sonnet-4-5", None, None),
+        ("anthropic/claude-sonnet-4.5", "claude-sonnet-4-5", None, None),
+        ("claude-sonnet-4-5-20250929", "claude-sonnet-4-5", "20250929", None),
+        ("openrouter/deepseek/deepseek-chat:free", "deepseek-chat", None, "free"),
+        ("gpt-4o-mini-2024-07-18", "gpt-4o-mini", "20240718", None),
+    ],
+)
+def test_parse_model_name(raw, key, snapshot, variant):
+    parsed = parse_model_name(raw)
+    assert (parsed.key, parsed.snapshot, parsed.variant) == (key, snapshot, variant)
+
+
+def test_cheapest_skips_low_bit_quantization_free_variant_and_down_endpoints(selector):
+    accepted, rejected = selector.candidates("deepseek-chat")
+    labels = [r.offer.label for r in accepted]
+    # novita/fp8: 1000*2.7e-7 + 200*4e-7 = 3.5e-4 ; direct: 2.8e-4 + 0.84e-4 = 3.64e-4
+    assert labels == ["openrouter:novita/fp8:deepseek/deepseek-chat", "direct:deepseek:deepseek-chat"]
+    reasons = {o.provider: why for o, why in rejected}
+    assert reasons["deepinfra/fp4"] == "quantization fp4 excluded"
+    assert reasons["chutes"] == "variant :free not allowed"
+    assert "down-host" not in reasons  # filtered at source
+
+
+def test_openrouter_offer_pins_exact_endpoint(selector):
+    offer = selector.cheapest("deepseek/deepseek-chat")
+    assert offer.litellm_model == "openrouter/deepseek/deepseek-chat"
+    assert offer.extra_body["provider"] == {
+        "data_collection": "deny", "order": ["novita/fp8"], "allow_fallbacks": False,
+    }
+
+
+def test_policy_overrides_and_workload_shape(selector):
+    cheapest = selector.cheapest("deepseek-chat", excluded_quantizations=frozenset())
+    assert cheapest.provider == "deepinfra/fp4"
+    ranked = selector.rank("deepseek-chat", input_tokens=0, output_tokens=1000)
+    assert ranked[0].estimated_cost == pytest.approx(1000 * 4e-7)
+    assert selector.cheapest("deepseek-chat", providers=("deepseek",)).route == "direct"
+
+
+def test_direct_providers_dedupe_and_skip_non_chat_and_openrouter_entries(selector):
+    accepted, _rejected = selector.candidates("gpt-4o-mini", providers=None)
+    labels = {r.offer.label for r in accepted}
+    assert labels == {"direct:azure:gpt-4o-mini", "direct:openai:gpt-4o-mini",
+                      "openrouter:openai:openai/gpt-4o-mini"}
+    # equal price: direct preferred on ties
+    assert next(r.offer.label for r in accepted) == "direct:azure:gpt-4o-mini"
+    default = selector.rank("gpt-4o-mini")
+    assert default[0].offer.label == "direct:openai:gpt-4o-mini"
+
+
+def test_snapshot_query_requires_matching_snapshot(selector):
+    accepted, _rejected = selector.candidates("claude-sonnet-4-5-20250929")
+    assert {r.offer.route for r in accepted} == {"direct", "openrouter"}
+    assert selector.candidates("claude-sonnet-4-5-20240101")[0] == []
+
+
+def test_missing_credentials_rejected_with_reason(tmp_path):
+    fetcher = JsonFetcher(cache_dir=tmp_path, get=fake_get)
+    selector = RouteSelector(sources=[LiteLLMPriceSource(fetcher)], env={})
+    with pytest.raises(NoOfferError, match="DEEPSEEK_API_KEY not set"):
+        selector.cheapest("deepseek-chat")
+    with pytest.raises(NoOfferError, match="no catalog match"):
+        selector.cheapest("no-such-model")
+
+
+def test_fetcher_uses_stale_disk_cache_when_offline(tmp_path):
+    JsonFetcher(cache_dir=tmp_path, get=fake_get).get_json(LITELLM_PRICES_URL)
+
+    def offline(url):
+        raise OSError("offline")
+
+    stale = JsonFetcher(cache_dir=tmp_path, get=offline, ttl_seconds=0)
+    assert stale.get_json(LITELLM_PRICES_URL) == LITELLM_PRICES
+    with pytest.raises(OSError):
+        JsonFetcher(cache_dir=tmp_path / "empty", get=offline).get_json(LITELLM_PRICES_URL)
+
+
+class FakeTransport:
+    def __init__(self, fail_on: set[str] = frozenset()):
+        self.calls = []
+        self.fail_on = fail_on
+
+    def __call__(self, offer, messages, params):
+        self.calls.append((offer.label, params))
+        if offer.provider in self.fail_on:
+            raise TimeoutError("boom")
+        return TransportResult("ok", input_tokens=100, output_tokens=10, request_id="req-1")
+
+
+def test_client_fallback_trace_and_cache(selector, tmp_path):
+    transport = FakeTransport(fail_on={"novita/fp8"})
+    trace_path = tmp_path / "traces.jsonl"
+    client = LLMClient(
+        selector=selector, transport=transport,
+        cache=ResponseCache(tmp_path / "cache.sqlite"), tracer=Tracer(JsonlTraceSink(trace_path)),
+    )
+    secret_prompt = [{"role": "user", "content": "SECRET REVIEW TEXT"}]
+    first = client.complete("deepseek-chat", secret_prompt, temperature=0)
+    assert first.offer.label == "direct:deepseek:deepseek-chat" and not first.cached
+    assert first.priced_cost == pytest.approx(100 * 2.8e-7 + 10 * 4.2e-7)
+
+    second = client.complete("deepseek-chat", secret_prompt, temperature=0)
+    assert second.cached and second.content == "ok"
+    assert len(transport.calls) == 3  # novita failed, deepseek ok, then novita failed again, cache hit
+    statuses = [(r.provider, r.status, r.cache_hit) for r in client.tracer.records]
+    assert statuses == [
+        ("novita/fp8", "failed", False), ("deepseek", "succeeded", False),
+        ("novita/fp8", "failed", False), ("deepseek", "succeeded", True),
+    ]
+    text = trace_path.read_text()
+    assert "SECRET" not in text and len(text.splitlines()) == 4
+    assert json.loads(text.splitlines()[0])["error_type"] == "TimeoutError"
+    assert client.tracer.summary()["cache_hits"] == 1
+
+    # different params -> different cache key
+    client.complete("deepseek-chat", secret_prompt, temperature=1)
+    assert len(transport.calls) == 5
+
+
+def test_client_model_scope_cache_survives_route_change(selector, tmp_path):
+    cache = ResponseCache(tmp_path / "c.sqlite")
+    client = LLMClient(selector=selector, transport=FakeTransport(), cache=cache, cache_scope="model")
+    msgs = [{"role": "user", "content": "hi"}]
+    client.complete("deepseek-chat", msgs)
+    other = LLMClient(selector=selector, transport=FakeTransport(), cache=cache, cache_scope="model")
+    result = other.complete("deepseek-chat", msgs, policy={"providers": ("deepseek",)})
+    assert result.cached and result.offer.route == "direct"
+
+
+def test_client_raises_last_error_when_all_routes_fail(selector):
+    client = LLMClient(selector=selector, transport=FakeTransport(fail_on={"novita/fp8", "deepseek"}))
+    with pytest.raises(TimeoutError):
+        client.complete("deepseek-chat", [{"role": "user", "content": "x"}])
+
+
+def test_regex_query_matches_many_models_across_sources(selector):
+    accepted, _ = selector.candidates(r"deepseek.*chat", regex=True, providers=None, require_credentials=False,
+                                      excluded_quantizations=frozenset(), allow_any_variant=True)
+    labels = {r.offer.model_id for r in accepted}
+    assert "deepseek-chat" in labels and "deepseek/deepseek-chat" in labels
+    assert not any("claude" in label for label in labels)
+
+
+def test_regex_query_is_case_insensitive_and_validates_pattern(selector):
+    assert selector.cheapest("DEEPSEEK-CHAT$", regex=True, providers=("deepseek",)).model_id == "deepseek-chat"
+    with pytest.raises(ValueError, match="invalid regular expression"):
+        selector.candidates("deepseek(", regex=True)
+
+
+def test_all_mode_bypasses_filters(selector):
+    filtered, _ = selector.candidates("deepseek-chat", providers=("deepseek",), require_credentials=False)
+    everything, _ = selector.candidates(
+        "deepseek-chat", providers=None, require_credentials=False,
+        excluded_quantizations=frozenset(), allow_any_variant=True,
+    )
+    assert len(everything) > len(filtered)
+    assert any(r.offer.quantization == "fp4" for r in everything)
+
+
+def test_openrouter_regex_limit_caps_endpoint_fetches(tmp_path):
+    calls = []
+
+    def counting_get(url):
+        calls.append(url)
+        return fake_get(url) if "/endpoints" not in url else {"data": {"endpoints": []}}
+
+    fetcher = JsonFetcher(cache_dir=tmp_path, get=counting_get)
+    source = OpenRouterSource(fetcher, max_regex_models=1)
+    source.find(parse_query("deepseek", regex=True))
+    assert sum("/endpoints" in url for url in calls) == 1
+
+
+def test_cli_group_by_quant_orders_groups_and_limits_per_group(monkeypatch, capsys, tmp_path):
+    from llmgateway import cli
+
+    monkeypatch.setattr(
+        cli, "JsonFetcher", lambda **kw: JsonFetcher(cache_dir=tmp_path, get=fake_get)
+    )
+    code = cli.main(["quote", "deepseek-chat", "--all", "--group-by-quant", "--limit", "1",
+                     "--env-file", str(tmp_path / "none.env")])
+    out = capsys.readouterr().out
+    assert code == 0
+    headers = [line for line in out.splitlines() if line.startswith("== quantization:")]
+    assert [h.split()[2] for h in headers] == ["none/unknown", "fp4", "fp8"]  # free host ($0) is unquantized
+    assert all("(1 shown" in h for h in headers)
+
+
+def test_yaml_config_builds_client(tmp_path):
+    import pytest
+
+    from llmgateway import build_client, load_config
+
+    cfg = tmp_path / "g.yaml"
+    cfg.write_text(
+        "policy:\n  providers: [openrouter]\n  excluded_quantizations: [fp4]\n  input_tokens: 5\n"
+        "client:\n  max_attempts: 2\ncache:\n  enabled: true\n  path: "
+        f"{tmp_path}/c.sqlite\ntrace:\n  path: {tmp_path}/t.jsonl\n",
+        encoding="utf-8",
+    )
+    client = build_client(cfg)
+    assert client.selector.policy.providers == ("openrouter",)
+    assert client.selector.policy.excluded_quantizations == frozenset({"fp4"})
+    assert client.max_attempts == 2 and client.cache is not None
+
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("policy:\n  api_key: sk-123\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="credentials"):
+        load_config(bad)
+    bad.write_text("polcy: {}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="unknown keys"):
+        load_config(bad)
+    bad.write_text("policy:\n  bogus: 1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="unknown keys"):
+        build_client(bad)
+
+
+def test_example_yaml_is_valid():
+    from pathlib import Path
+
+    from llmgateway import build_client
+
+    assert build_client(Path(__file__).parents[1] / "llmgateway.example.yaml") is not None

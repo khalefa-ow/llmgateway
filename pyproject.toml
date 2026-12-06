@@ -1,0 +1,24 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "llmgateway"
+version = "0.1.0"
+description = "Call any LLM through its cheapest route (OpenRouter or direct providers), with tracing and caching"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["pyyaml>=6.0"]
+
+[project.optional-dependencies]
+litellm = ["litellm>=1.112"]
+dev = ["pytest>=8.2"]
+
+[project.scripts]
+llmgateway = "llmgateway.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/llmgateway"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

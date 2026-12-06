@@ -1,0 +1,54 @@
+"""llmgateway: call any model through its cheapest route, with tracing and caching."""
+
+from llmgateway.cache import ResponseCache, stable_hash
+from llmgateway.catalog import (
+    PROVIDERS,
+    JsonFetcher,
+    LiteLLMPriceSource,
+    Offer,
+    OpenRouterSource,
+    ProviderSpec,
+    StaticPriceSource,
+)
+from llmgateway.client import CompletionResult, LiteLLMTransport, LLMClient, TransportResult
+from llmgateway.config import build_client, load_config, policy_from_config
+from llmgateway.names import ModelName, canonical_key, parse_model_name, parse_query
+from llmgateway.selector import (
+    DEFAULT_PROVIDERS,
+    NoOfferError,
+    RankedOffer,
+    RouteSelector,
+    SelectionPolicy,
+)
+from llmgateway.tracing import JsonlTraceSink, Tracer, TraceRecord
+
+__all__ = [
+    "DEFAULT_PROVIDERS",
+    "PROVIDERS",
+    "CompletionResult",
+    "JsonFetcher",
+    "JsonlTraceSink",
+    "LLMClient",
+    "LiteLLMPriceSource",
+    "LiteLLMTransport",
+    "ModelName",
+    "NoOfferError",
+    "Offer",
+    "OpenRouterSource",
+    "ProviderSpec",
+    "RankedOffer",
+    "ResponseCache",
+    "RouteSelector",
+    "SelectionPolicy",
+    "StaticPriceSource",
+    "TraceRecord",
+    "Tracer",
+    "TransportResult",
+    "build_client",
+    "canonical_key",
+    "load_config",
+    "policy_from_config",
+    "parse_model_name",
+    "parse_query",
+    "stable_hash",
+]
