@@ -3,6 +3,7 @@
 Examples that all map to ``claude-sonnet-4-5``::
 
     claude-sonnet-4.5                 (OpenRouter style)
+    deepseek-chat@fp8                 (same model; ``@fp8`` only selects fp8 routes, see SelectionPolicy)
     anthropic/claude-sonnet-4.5       (OpenRouter id)
     claude-sonnet-4-5-20250929        (Anthropic dated snapshot)
     openrouter/anthropic/claude-sonnet-4.5
@@ -27,6 +28,7 @@ class ModelName:
     variant: str | None  # e.g. "free" from "...:free"
     snapshot: str | None  # date suffix, normalized to YYYYMMDD
     pattern: re.Pattern[str] | None = None  # set for regex queries
+    quantizations: frozenset[str] = frozenset()  # e.g. {"fp8"} from "model@fp8" or {"fp8","bf16"} from "model@fp8,bf16"
 
     def matches(self, model_id: str, key: str) -> bool:
         """Exact canonical-key match, or (regex query) a search over the id or canonical key."""
@@ -39,6 +41,10 @@ class ModelName:
 def parse_model_name(name: str) -> ModelName:
     raw = name
     text = name.strip().lower().lstrip("~")
+    quantizations: frozenset[str] = frozenset()
+    if "@" in text:  # "deepseek-chat@fp8" or "deepseek-chat@fp8,bf16"
+        text, _, quant = text.rpartition("@")
+        quantizations = frozenset(q.strip() for q in quant.split(",") if q.strip())
     for prefix in _ROUTE_PREFIXES:
         text = text.removeprefix(prefix)
     variant = None
@@ -54,7 +60,7 @@ def parse_model_name(name: str) -> ModelName:
     if match:
         snapshot = match.group(1).replace("-", "")
         text = text[: match.start()]
-    return ModelName(raw=raw, key=text, author=author, variant=variant, snapshot=snapshot)
+    return ModelName(raw=raw, key=text, author=author, variant=variant, snapshot=snapshot, quantizations=quantizations)
 
 
 def parse_query(query: str, regex: bool = False) -> ModelName:

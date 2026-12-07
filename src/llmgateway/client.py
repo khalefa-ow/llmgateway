@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from llmgateway.cache import ResponseCache, stable_hash
@@ -14,6 +14,8 @@ from llmgateway.selector import RankedOffer, RouteSelector
 from llmgateway.tracing import Tracer, TraceRecord
 
 Messages = Sequence[dict[str, Any]]
+SUBSCRIPTION_PREFIX = "sub/"  # model "sub/anthropic/<model>" is called via the subscription proxy
+SUBSCRIPTION_SOURCE = "subscription"
 
 
 @dataclass
@@ -42,28 +44,82 @@ class CompletionResult:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class SubscriptionProxy:
+    """Send direct Anthropic calls through a LiteLLM proxy using a Claude subscription.
+
+    Mirrors https://docs.litellm.ai/docs/tutorials/claude_code_max_subscription : the proxy
+    (v1.81.14+, ``model_list`` containing ``anthropic/*``) is authenticated with a virtual key in
+    ``x-litellm-api-key``, and the subscription OAuth token travels in ``Authorization`` and is
+    forwarded to Anthropic. Only values' environment variable *names* live here, never secrets.
+    """
+
+    base_url: str
+    proxy_key_env: str = "LITELLM_PROXY_API_KEY"
+    oauth_token_env: str = "CLAUDE_CODE_OAUTH_TOKEN"  # e.g. from `claude setup-token`
+
+    def applies_to(self, offer: Offer) -> bool:
+        return offer.route == "direct" and offer.provider == "anthropic"
+
+    def call_kwargs(self, env: Mapping[str, str]) -> dict[str, Any]:
+        proxy_key, oauth = env.get(self.proxy_key_env), env.get(self.oauth_token_env)
+        missing = [n for n, v in ((self.proxy_key_env, proxy_key), (self.oauth_token_env, oauth)) if not v]
+        if missing:
+            raise RuntimeError(f"subscription proxy needs env vars: {', '.join(missing)}")
+        return {
+            "api_base": self.base_url.rstrip("/"),
+            "api_key": "subscription",  # placeholder; real auth is in the headers below
+            "extra_headers": {
+                "x-litellm-api-key": f"Bearer {proxy_key}",
+                "Authorization": f"Bearer {oauth}",
+                "anthropic-beta": "oauth-2025-04-20",
+            },
+        }
+
+
 class LiteLLMTransport:
     """Default transport. Requires the ``litellm`` extra."""
 
-    def __init__(self, env: dict[str, str] | None = None, **defaults: Any) -> None:
+    def __init__(
+        self,
+        env: Mapping[str, str] | None = None,
+        subscription: SubscriptionProxy | None = None,
+        **defaults: Any,
+    ) -> None:
         self.env = env if env is not None else os.environ
+        if subscription is None and self.env.get("LITELLM_PROXY_URL"):
+            subscription = SubscriptionProxy(self.env["LITELLM_PROXY_URL"])  # inferred from env
+        self.subscription = subscription
         self.defaults = defaults
 
     def __call__(self, offer: Offer, messages: Messages, params: dict[str, Any]) -> TransportResult:
         try:
             import litellm
         except ImportError as exc:  # pragma: no cover - depends on environment
-            raise RuntimeError("install llmgateway[litellm] to make live calls") from exc
+            raise RuntimeError("install litellm to make live calls") from exc
         kwargs = {**self.defaults, **params}
         extra_body = {**offer.extra_body, **kwargs.pop("extra_body", {})}
         if extra_body:
             kwargs["extra_body"] = extra_body
         if offer.api_base:
             kwargs.setdefault("api_base", offer.api_base)
+        auth: dict[str, Any] = {"api_key": self.env.get(offer.api_key_env)}
+        subscription = self.subscription
+        if offer.source == SUBSCRIPTION_SOURCE and subscription is None:  # explicit sub/ model
+            subscription = SubscriptionProxy(self.env.get("LITELLM_PROXY_URL") or "http://localhost:4000")
+        if subscription is not None and (offer.source == SUBSCRIPTION_SOURCE or subscription.applies_to(offer)):
+            if offer.source == SUBSCRIPTION_SOURCE:  # explicit sub/ model: start the proxy if needed
+                from llmgateway.proxy import ensure_proxy
+
+                ensure_proxy(subscription.base_url, self.env)
+            sub = subscription.call_kwargs(self.env)
+            kwargs.pop("api_base", None)
+            headers = {**kwargs.pop("extra_headers", {}), **sub.pop("extra_headers")}
+            auth = {**sub, "extra_headers": headers}
         response = litellm.completion(
             model=offer.litellm_model,
             messages=list(messages),
-            api_key=self.env.get(offer.api_key_env),
+            **auth,
             **kwargs,
         )
         usage = getattr(response, "usage", None)
@@ -110,7 +166,19 @@ class LLMClient:
         self.max_attempts = max(1, max_attempts)
 
     def quote(self, model: str, **policy_overrides: Any) -> list[RankedOffer]:
-        return self.selector.rank(model, **policy_overrides)
+        """Rank routes. ``sub/<provider>/<model>`` pins that provider's direct route and marks
+        the offers to be called through the Claude subscription proxy."""
+
+        if not model.startswith(SUBSCRIPTION_PREFIX):
+            return self.selector.rank(model, **policy_overrides)
+        provider, _, name = model[len(SUBSCRIPTION_PREFIX):].partition("/")
+        if provider != "anthropic" or not name:
+            raise ValueError(f"expected sub/anthropic/<model>, got {model!r}")
+        overrides = {**policy_overrides, "providers": (provider,), "require_credentials": False}
+        return [
+            replace(r, offer=replace(r.offer, source=SUBSCRIPTION_SOURCE))
+            for r in self.selector.rank(name, **overrides)
+        ]
 
     def cheapest(self, model: str, **policy_overrides: Any) -> Offer:
         return self.selector.cheapest(model, **policy_overrides)
@@ -157,6 +225,10 @@ class LLMClient:
         prompt_sha256 = stable_hash(list(messages))
         tags = dict(tags or {})
         last_error: Exception | None = None
+
+        def text(reply: str | None) -> tuple[Any, str | None] | None:
+            return (list(messages), reply) if self.tracer.wants_text else None
+
         for attempt, offer in enumerate(candidates[: self.max_attempts], start=1):
             key = self._cache_key(offer, messages, params)
             if self.cache is not None and use_cache:
@@ -167,7 +239,7 @@ class LLMClient:
                         model, offer, attempt, status="succeeded", cache_hit=True,
                         latency_ms=(time.perf_counter() - started) * 1000,
                         input_tokens=hit.get("input_tokens"), output_tokens=hit.get("output_tokens"),
-                        prompt_sha256=prompt_sha256, tags=tags,
+                        prompt_sha256=prompt_sha256, tags=tags, _text=text(hit["content"]),
                     )
                     return CompletionResult(
                         content=hit["content"], offer=offer, cached=True,
@@ -182,6 +254,7 @@ class LLMClient:
                     model, offer, attempt, status="failed", cache_hit=False,
                     latency_ms=(time.perf_counter() - started) * 1000,
                     prompt_sha256=prompt_sha256, error_type=type(exc).__name__, tags=tags,
+                    _text=text(None),
                 )
                 last_error = exc
                 continue
@@ -196,6 +269,7 @@ class LLMClient:
                 input_tokens=result.input_tokens, output_tokens=result.output_tokens,
                 priced_cost=priced, reported_cost=result.reported_cost,
                 prompt_sha256=prompt_sha256, provider_request_id=result.request_id, tags=tags,
+                _text=text(result.content),
             )
             if self.cache is not None and use_cache:
                 self.cache.put(

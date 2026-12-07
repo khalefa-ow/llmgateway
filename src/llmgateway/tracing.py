@@ -36,9 +36,13 @@ class TraceRecord:
     tags: dict[str, str] = field(default_factory=dict)  # caller metadata; must be non-sensitive
     trace_id: str = field(default_factory=lambda: uuid4().hex)
     timestamp: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    # In-memory only, for console display. Never serialized (see to_dict).
+    _text: tuple[Any, str | None] | None = field(default=None, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        data.pop("_text", None)
+        return data
 
 
 TraceSink = Callable[[TraceRecord], None]
@@ -48,7 +52,7 @@ class JsonlTraceSink:
     """Append traces to a JSONL file (thread-safe within a process)."""
 
     def __init__(self, path: str | Path) -> None:
-        self.path = Path(path)
+        self.path = Path(path).expanduser()
         self._lock = threading.Lock()
 
     def __call__(self, record: TraceRecord) -> None:
@@ -64,6 +68,8 @@ class Tracer:
 
     def __init__(self, *sinks: TraceSink, keep_in_memory: bool = True, run_id: str | None = None) -> None:
         self.sinks = list(sinks)
+        # Prompt/response text is attached to records only when a sink asks for it.
+        self.wants_text = any(getattr(sink, "wants_text", False) for sink in self.sinks)
         self.keep_in_memory = keep_in_memory
         self.records: list[TraceRecord] = []
         self.run_id = run_id or uuid4().hex
@@ -84,3 +90,136 @@ class Tracer:
             "output_tokens": sum(r.output_tokens or 0 for r in records if not r.cache_hit),
             "priced_cost": sum(r.priced_cost or 0.0 for r in records if not r.cache_hit),
         }
+
+
+class PrintTraceSink:
+    """Print each attempt to stderr: route, tokens, cost and running total.
+
+    ``show_content=True`` also prints the request messages and the response text. Off by default,
+    because prompts can contain sensitive data.
+    """
+
+    def __init__(self, stream: Any = None, *, show_content: bool = False, width: int = 100) -> None:
+        import sys
+
+        self.stream = stream or sys.stderr
+        self.show_content = show_content
+        self.width = width
+        self.wants_text = show_content
+        self.total = 0.0
+        self.count = 0
+
+    def __call__(self, record: TraceRecord) -> None:
+        self.count += 1
+        route = f"{record.route}:{record.provider}:{record.provider_model_id}"
+        model = f"requested {record.requested_model} -> called {record.litellm_model}"
+        if record.status != "succeeded":
+            head = f"── call {self.count} · FAILED {route} · {record.error_type} · {model} "
+            out = [head + "─" * max(4, self.width - len(head))]
+        else:
+            cost = record.reported_cost if record.reported_cost is not None else record.priced_cost
+            if record.cache_hit:
+                cost = 0.0  # a cache hit is not billed
+            else:
+                self.total += cost or 0.0
+            shown = "n/a" if cost is None else f"${cost:.6f}"
+            tag = " · cache hit" if record.cache_hit else ""
+            head = (f"── call {self.count} · {model} · {route} · in {record.input_tokens} / out {record.output_tokens} "
+                    f"tokens · cost {shown}{tag} · total ${self.total:.6f} ")
+            out = [head + "─" * max(4, self.width - len(head))]
+        if self.show_content and record._text is not None:
+            messages, reply = record._text
+            out.append("request:")
+            for message in messages:
+                out.append(_indent(f"[{message.get('role', '?')}] {_text_of(message.get('content'))}"))
+            if reply is not None:
+                out.append("response:")
+                out.append(_indent(reply))
+        print("\n".join(out), file=self.stream)
+
+
+def _text_of(content: Any) -> str:
+    if isinstance(content, list):  # multimodal parts
+        return " ".join(str(p.get("text", p.get("type", ""))) if isinstance(p, dict) else str(p) for p in content)
+    return "" if content is None else str(content)
+
+
+def _indent(text: str) -> str:
+    return "\n".join("    " + line for line in text.splitlines() or [""])
+
+
+class WandbTraceSink:
+    """Log each attempt's metadata (never prompt/response text) to Weights & Biases.
+
+    Needs ``WANDB_API_KEY`` (or ``wandb login``); ``WANDB_MODE=offline`` works without network.
+    """
+
+    def __init__(self, project: str = "llmgateway", entity: str | None = None, run_name: str | None = None,
+                 run: Any = None) -> None:
+        if run is None:
+            import os
+
+            import wandb
+
+            # wandb would otherwise auto-init Weave with autopatching on, which records full prompts.
+            os.environ.setdefault("WANDB_DISABLE_WEAVE", "true")
+            run = wandb.init(project=project, entity=entity, name=run_name, reinit=True)
+        self.run = run
+        self.total = 0.0
+
+    def __call__(self, record: TraceRecord) -> None:
+        cost = record.reported_cost if record.reported_cost is not None else record.priced_cost
+        if record.status == "succeeded" and not record.cache_hit:
+            self.total += cost or 0.0
+        self.run.log({
+            "route": record.route, "provider": record.provider, "model": record.provider_model_id,
+            "requested_model": record.requested_model, "status": record.status, "cache_hit": record.cache_hit,
+            "attempt": record.attempt, "latency_ms": record.latency_ms,
+            "input_tokens": record.input_tokens, "output_tokens": record.output_tokens,
+            "cost": cost, "total_cost": self.total, "error_type": record.error_type,
+            "prompt_sha256": record.prompt_sha256, **{f"tag/{k}": v for k, v in record.tags.items()},
+        })
+
+    def finish(self) -> None:
+        self.run.finish()
+
+
+class WeaveTraceSink:
+    """Send each attempt to W&B Weave (the *Traces* tab) as a call named ``llmgateway.call``.
+
+    Metadata only (model, route, tokens, cost, latency, prompt hash); never prompt/response text.
+    Weave's autopatching of provider SDKs is turned off here because it would record full prompts
+    and responses. Needs ``WANDB_API_KEY`` (or ``wandb login``).
+    """
+
+    def __init__(self, project: str = "llmgateway", entity: str | None = None, op: Any = None) -> None:
+        if op is None:
+            import weave
+
+            weave.init(f"{entity}/{project}" if entity else project,
+                       settings={"implicitly_patch_integrations": False})
+
+            @weave.op(name="llmgateway.call")
+            def op(**fields: Any) -> dict[str, Any]:  # noqa: ARG001 - inputs are what Weave records
+                return {"status": fields["status"], "cost": fields["cost"]}
+
+        self.op = op
+        self.total = 0.0
+
+    def __call__(self, record: TraceRecord) -> None:
+        cost = record.reported_cost if record.reported_cost is not None else record.priced_cost
+        if record.status == "succeeded" and not record.cache_hit:
+            self.total += cost or 0.0
+        self.op(
+            requested_model=record.requested_model, model=record.provider_model_id,
+            litellm_model=record.litellm_model, route=record.route, provider=record.provider,
+            status=record.status, cache_hit=record.cache_hit, attempt=record.attempt,
+            latency_ms=record.latency_ms, input_tokens=record.input_tokens,
+            output_tokens=record.output_tokens, cost=cost, total_cost=self.total,
+            error_type=record.error_type, prompt_sha256=record.prompt_sha256, tags=record.tags,
+        )
+
+    def finish(self) -> None:
+        import weave
+
+        weave.finish()

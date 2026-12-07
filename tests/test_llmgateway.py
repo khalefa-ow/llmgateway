@@ -314,3 +314,183 @@ def test_example_yaml_is_valid():
     from llmgateway import build_client
 
     assert build_client(Path(__file__).parents[1] / "llmgateway.example.yaml") is not None
+
+
+def test_subscription_proxy_headers_and_config(monkeypatch):
+    from llmgateway import SubscriptionProxy, build_client
+    from llmgateway.catalog import Offer
+
+    offer = Offer(route="direct", provider="anthropic", model_id="m", litellm_model="anthropic/m",
+                  key="m", input_cost_per_token=1, output_cost_per_token=1, api_key_env="ANTHROPIC_API_KEY")
+    proxy = SubscriptionProxy("http://proxy:4000/")
+    assert proxy.applies_to(offer)
+    with pytest.raises(RuntimeError):
+        proxy.call_kwargs({})
+    kw = proxy.call_kwargs({"LITELLM_PROXY_API_KEY": "k", "CLAUDE_CODE_OAUTH_TOKEN": "t"})
+    assert kw["api_base"] == "http://proxy:4000"
+    assert kw["extra_headers"]["x-litellm-api-key"] == "Bearer k"
+    assert kw["extra_headers"]["Authorization"] == "Bearer t"
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    client = build_client({"subscription": {"enabled": True, "base_url": "http://x"}})
+    assert client.transport.subscription.base_url == "http://x"
+    assert client.selector.env["ANTHROPIC_API_KEY"]
+
+
+def test_proxy_config_and_env(tmp_path):
+    from llmgateway.cli import main
+    from llmgateway.proxy import build_command, check_env, write_proxy_config
+
+    path = write_proxy_config(tmp_path / "p.yaml")
+    import yaml
+
+    cfg = yaml.safe_load(path.read_text())
+    assert cfg["model_list"][0]["model_name"] == "anthropic/*"
+    assert cfg["general_settings"]["master_key"] == "os.environ/LITELLM_MASTER_KEY"
+    assert check_env({}) == ["LITELLM_MASTER_KEY"]
+    assert "database_url" not in path.read_text()
+    assert "database_url" in write_proxy_config(tmp_path / "d.yaml", database=True).read_text()
+    assert build_command(path, "0.0.0.0", 4001)[-4:] == ["--host", "0.0.0.0", "--port", "4001"]
+    assert main(["proxy", "--env-file", str(tmp_path / "none")]) in (0, 2)
+
+
+def test_tilde_paths_expand_to_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from llmgateway import JsonlTraceSink, ResponseCache
+
+    assert ResponseCache("~/c.sqlite").path == tmp_path / "c.sqlite"
+    assert JsonlTraceSink("~/t.jsonl").path == tmp_path / "t.jsonl"
+
+
+def test_sub_prefix_uses_subscription(monkeypatch):
+    import sys, types
+    from llmgateway import LLMClient, LiteLLMTransport, Offer, RouteSelector, SelectionPolicy, StaticPriceSource
+
+    offer = Offer(route="direct", provider="anthropic", model_id="claude-sonnet-4-5", litellm_model="anthropic/claude-sonnet-4-5",
+                  key="claude-sonnet-4-5", input_cost_per_token=1e-6, output_cost_per_token=1e-6, api_key_env="ANTHROPIC_API_KEY")
+    seen = {}
+
+    def completion(**kw):
+        seen.update(kw)
+        msg = types.SimpleNamespace(content="ok")
+        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)], usage=None, id="1")
+
+    monkeypatch.setitem(sys.modules, "litellm", types.SimpleNamespace(completion=completion))
+    started = []
+    monkeypatch.setattr("llmgateway.proxy.ensure_proxy", lambda url, env=None, **kw: started.append(url))
+    env = {"LITELLM_PROXY_API_KEY": "pk", "CLAUDE_CODE_OAUTH_TOKEN": "tok"}
+    client = LLMClient(
+        selector=RouteSelector([StaticPriceSource([offer])], SelectionPolicy(), env={}),
+        transport=LiteLLMTransport(env=env),
+    )
+    client.complete("sub/anthropic/claude-sonnet-4.5", [{"role": "user", "content": "hi"}])
+    assert started == ["http://localhost:4000"]
+    assert seen["api_base"] == "http://localhost:4000"
+    assert seen["extra_headers"]["Authorization"] == "Bearer tok"
+    with __import__("pytest").raises(ValueError):
+        client.quote("sub/openai/gpt-4o")
+
+
+def test_print_and_wandb_sinks(capsys):
+    import io
+    from llmgateway import PrintTraceSink, WandbTraceSink, TraceRecord
+
+    rec = TraceRecord(run_id="r", requested_model="m", route="direct", provider="p", provider_model_id="m",
+                      litellm_model="p/m", status="succeeded", cache_hit=False, latency_ms=1.0,
+                      input_tokens=10, output_tokens=5, priced_cost=0.0025)
+    buf = io.StringIO()
+    sink = PrintTraceSink(buf)
+    sink(rec)
+    assert "cost $0.002500" in buf.getvalue() and "total $0.002500" in buf.getvalue()
+
+    class FakeRun:
+        logged = []
+        def log(self, d): self.logged.append(d)
+    run = FakeRun()
+    w = WandbTraceSink(run=run)
+    w(rec)
+    assert run.logged[0]["cost"] == 0.0025 and run.logged[0]["total_cost"] == 0.0025
+    assert "prompt" not in run.logged[0]
+
+
+def test_show_content_prints_request_and_response_only_when_enabled():
+    import io
+    from llmgateway import LLMClient, PrintTraceSink, Tracer, Offer, RouteSelector, SelectionPolicy, StaticPriceSource, TransportResult
+
+    offer = Offer(route="direct", provider="p", model_id="m", litellm_model="p/m", key="m",
+                  input_cost_per_token=1e-6, output_cost_per_token=1e-6, api_key_env="X")
+    msgs = [{"role": "user", "content": "SECRET-PROMPT"}]
+
+    def run(sink):
+        tracer = Tracer(sink)
+        policy = SelectionPolicy(providers=None, require_credentials=False)
+        client = LLMClient(selector=RouteSelector([StaticPriceSource([offer])], policy, env={}), tracer=tracer,
+                           transport=lambda o, m, p: TransportResult(content="ANSWER", input_tokens=2, output_tokens=1))
+        client.complete("m", msgs)
+        return tracer
+
+    buf = io.StringIO()
+    tracer = run(PrintTraceSink(buf, show_content=True))
+    out = buf.getvalue()
+    assert "[user] SECRET-PROMPT" in out and "ANSWER" in out and "request:" in out and "response:" in out
+    assert tracer.records[0]._text is not None
+    assert "SECRET-PROMPT" not in str(tracer.records[0].to_dict())
+
+    buf = io.StringIO()
+    run(PrintTraceSink(buf))
+    assert "SECRET-PROMPT" not in buf.getvalue() and "ANSWER" not in buf.getvalue()
+
+
+def test_print_shows_requested_and_called_model():
+    import io
+    from llmgateway import PrintTraceSink, TraceRecord
+
+    rec = TraceRecord(run_id="r", requested_model="sub/anthropic/claude-sonnet-4.5", route="direct",
+                      provider="anthropic", provider_model_id="claude-sonnet-4-5",
+                      litellm_model="anthropic/claude-sonnet-4-5", status="succeeded", cache_hit=False,
+                      latency_ms=1.0, input_tokens=1, output_tokens=1, priced_cost=0.0)
+    buf = io.StringIO()
+    PrintTraceSink(buf)(rec)
+    assert "requested sub/anthropic/claude-sonnet-4.5 -> called anthropic/claude-sonnet-4-5" in buf.getvalue()
+
+
+def test_quantization_in_model_name():
+    from llmgateway import Offer, RouteSelector, SelectionPolicy, StaticPriceSource, parse_model_name
+
+    def o(provider, quant, price):
+        return Offer(route="openrouter", provider=provider, model_id="x/m", litellm_model="openrouter/x/m", key="m",
+                     input_cost_per_token=price, output_cost_per_token=price, api_key_env="K", quantization=quant)
+
+    sel = RouteSelector([StaticPriceSource([o("a/fp4", "fp4", 1e-6), o("b/fp8", "fp8", 2e-6), o("c/bf16", "bf16", 3e-6)])],
+                        SelectionPolicy(providers=None, require_credentials=False), env={})
+    assert parse_model_name("x/m@FP8").quantizations == {"fp8"} and parse_model_name("m@fp8,bf16").key == "m"
+    assert [r.offer.provider for r in sel.rank("m")] == ["b/fp8", "c/bf16"]            # fp4 excluded by default
+    assert [r.offer.provider for r in sel.rank("m@fp4")] == ["a/fp4"]                  # requested -> allowed
+    assert [r.offer.provider for r in sel.rank("m@fp8,bf16")] == ["b/fp8", "c/bf16"]
+    import pytest
+    from llmgateway import NoOfferError
+    with pytest.raises(NoOfferError):
+        sel.rank("m@int8")
+
+
+def test_weave_sink_logs_metadata_only():
+    from llmgateway import TraceRecord, WeaveTraceSink
+
+    seen = []
+    rec = TraceRecord(run_id="r", requested_model="m", route="direct", provider="p", provider_model_id="m",
+                      litellm_model="p/m", status="succeeded", cache_hit=False, latency_ms=2.0,
+                      input_tokens=3, output_tokens=4, priced_cost=0.002, prompt_sha256="abc", _text=([{"content": "SECRET"}], "ANS"))
+    sink = WeaveTraceSink(op=lambda **kw: seen.append(kw))
+    sink(rec)
+    assert seen[0]["cost"] == 0.002 and seen[0]["prompt_sha256"] == "abc" and seen[0]["total_cost"] == 0.002
+    assert "SECRET" not in str(seen) and "ANS" not in str(seen)
+
+
+def test_trace_enabled_switch(tmp_path):
+    from llmgateway import build_client
+
+    path = tmp_path / "t.jsonl"
+    on = build_client({"trace": {"path": str(path)}})
+    off = build_client({"trace": {"enabled": False, "path": str(path), "print_cost": True, "wandb": True, "weave": True}})
+    assert len(on.tracer.sinks) == 1 and on.tracer.keep_in_memory
+    assert off.tracer.sinks == [] and not off.tracer.keep_in_memory   # wandb/weave never initialized

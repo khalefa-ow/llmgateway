@@ -20,16 +20,27 @@ client:
 
 cache:                        # response cache; stores model outputs on disk
   enabled: false              # keep off for data that must not persist (e.g. sealed test sets)
-  path: .llmgateway/responses.sqlite
+  path: .llmgateway/responses.sqlite   # relative = current dir; ~/ = home dir
   ttl_seconds: null
   scope: offer                # offer: exact route+provider | model: survives route changes
 
-trace:                        # metadata-only JSONL traces (no prompts or responses)
+trace:                        # metadata-only traces (no prompts or responses unless print_cost: content)
+  enabled: true               # master switch: false turns every sink below off, nothing is recorded
   path: .llmgateway/traces.jsonl
   keep_in_memory: true
   run_id: null                # null = generate
+  print_cost: false           # true: cost per call to stderr; "content": also request and response text
+  wandb: false                # true, or {project: llmgateway, entity: null, run_name: null}; needs WANDB_API_KEY
+                              # logs metadata only (cost, tokens, latency, model); never prompts or responses
+  weave: false                # true, or {project: llmgateway, entity: null}: W&B Weave "Traces" tab; metadata only
 
 catalog:                      # public price catalogs (OpenRouter, LiteLLM)
   cache_dir: null             # default ~/.cache/llmgateway or $LLMGATEWAY_CACHE_DIR
   ttl_hours: 24
   use_disk_cache: true
+
+subscription:                 # use a Claude subscription via a LiteLLM proxy (direct Anthropic routes)
+  enabled: false              # proxy needs v1.81.14+ and `anthropic/*` in its model_list
+  base_url: http://localhost:4000
+  proxy_key_env: LITELLM_PROXY_API_KEY      # env var holding the LiteLLM virtual key
+  oauth_token_env: CLAUDE_CODE_OAUTH_TOKEN  # env var holding the subscription OAuth token

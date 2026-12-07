@@ -53,8 +53,23 @@ def main(argv: list[str] | None = None) -> int:
     quote.add_argument("--show-rejected", action="store_true")
     quote.add_argument("--json", action="store_true")
     quote.add_argument("--env-file", default=".env", help="loaded if present; never overrides the environment")
+    proxy = sub.add_parser("proxy", help="run the bundled LiteLLM proxy for Claude subscriptions")
+    proxy.add_argument("--host", default="127.0.0.1")
+    proxy.add_argument("--port", type=int, default=4000)
+    proxy.add_argument("--config", default=".llmgateway/litellm_proxy.yaml", help="where to write the proxy config")
+    proxy.add_argument("--write-config-only", action="store_true", help="write the config and exit")
+    proxy.add_argument("--env-file", default=".env", help="loaded if present; never overrides the environment")
     args = parser.parse_args(argv)
     load_env_file(args.env_file)
+
+    if args.command == "proxy":
+        from llmgateway.proxy import run_proxy
+
+        try:
+            return run_proxy(args.host, args.port, args.config, write_only=args.write_config_only)
+        except RuntimeError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
 
     policy = SelectionPolicy(
         providers=None if args.providers == "all" else tuple(p.strip() for p in args.providers.split(",")),

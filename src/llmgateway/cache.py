@@ -30,7 +30,7 @@ def stable_hash(payload: Any) -> str:
 
 class ResponseCache:
     def __init__(self, path: str | Path, ttl_seconds: float | None = None) -> None:
-        self.path = Path(path)
+        self.path = Path(path).expanduser()
         self.ttl_seconds = ttl_seconds
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()

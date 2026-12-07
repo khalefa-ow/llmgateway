@@ -6,6 +6,7 @@ standard environment variables (e.g. OPENROUTER_API_KEY).
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -13,9 +14,9 @@ import yaml
 
 from llmgateway.cache import ResponseCache
 from llmgateway.catalog import JsonFetcher
-from llmgateway.client import LLMClient
+from llmgateway.client import LiteLLMTransport, LLMClient, SubscriptionProxy
 from llmgateway.selector import RouteSelector, SelectionPolicy
-from llmgateway.tracing import JsonlTraceSink, Tracer
+from llmgateway.tracing import JsonlTraceSink, PrintTraceSink, Tracer, WandbTraceSink, WeaveTraceSink
 
 _POLICY_KEYS = {
     "providers", "require_credentials", "excluded_quantizations", "allowed_variants",
@@ -23,7 +24,7 @@ _POLICY_KEYS = {
     "prefer_direct_on_tie", "allow_any_variant",
 }
 _FROZENSET_KEYS = {"excluded_quantizations", "allowed_variants", "excluded_providers"}
-_SECTIONS = {"policy", "client", "cache", "trace", "catalog"}
+_SECTIONS = {"policy", "client", "cache", "trace", "catalog", "subscription"}
 _SECRET_KEYS = {"api_key", "apikey", "token", "access_token", "auth_token", "secret", "password"}
 _SECRET_SUFFIXES = ("_api_key", "_secret", "_password", "_access_token", "_auth_token")
 
@@ -65,8 +66,20 @@ def policy_from_config(config: dict[str, Any]) -> SelectionPolicy:
     return SelectionPolicy(**section)
 
 
-def build_client(config: dict[str, Any] | str | Path, **overrides: Any) -> LLMClient:
-    """Build an ``LLMClient`` from a parsed config mapping or a YAML path."""
+def build_client(
+    config: dict[str, Any] | str | Path, *, env_file: str | Path | None = ".env", **overrides: Any
+) -> LLMClient:
+    """Build an ``LLMClient`` from a parsed config mapping or a YAML path.
+
+    Loads ``env_file`` (default ``.env`` in the current directory, if present) into the
+    environment first, so provider and W&B keys there are used. Existing variables win.
+    Pass ``env_file=None`` to skip.
+    """
+
+    if env_file is not None:
+        from llmgateway.cli import load_env_file
+
+        load_env_file(env_file)
 
     if not isinstance(config, dict):
         config = load_config(config)
@@ -77,7 +90,18 @@ def build_client(config: dict[str, Any] | str | Path, **overrides: Any) -> LLMCl
         ttl_seconds=float(catalog.get("ttl_hours", 24)) * 3600,
         use_disk_cache=catalog.get("use_disk_cache", True),
     )
-    selector = RouteSelector(policy=policy_from_config(config), fetcher=fetcher)
+    sub_cfg = dict(config.get("subscription") or {})
+    _reject_unknown("subscription", sub_cfg, {"enabled", "base_url", "proxy_key_env", "oauth_token_env"})
+    env: dict[str, str] | None = None
+    transport = None
+    if sub_cfg.get("enabled", False):
+        if not sub_cfg.get("base_url"):
+            raise ValueError("subscription.base_url is required when subscription.enabled is true")
+        proxy = SubscriptionProxy(**{k: v for k, v in sub_cfg.items() if k != "enabled"})
+        transport = LiteLLMTransport(subscription=proxy)
+        # Anthropic routes are credentialed by the subscription, not ANTHROPIC_API_KEY.
+        env = {**os.environ, "ANTHROPIC_API_KEY": os.environ.get("ANTHROPIC_API_KEY") or "subscription"}
+    selector = RouteSelector(policy=policy_from_config(config), fetcher=fetcher, env=env)
 
     cache_cfg = dict(config.get("cache") or {})
     _reject_unknown("cache", cache_cfg, {"enabled", "path", "ttl_seconds", "scope"})
@@ -88,10 +112,26 @@ def build_client(config: dict[str, Any] | str | Path, **overrides: Any) -> LLMCl
         cache = ResponseCache(cache_cfg["path"], ttl_seconds=cache_cfg.get("ttl_seconds"))
 
     trace_cfg = dict(config.get("trace") or {})
-    _reject_unknown("trace", trace_cfg, {"path", "keep_in_memory", "run_id"})
-    sinks = [JsonlTraceSink(trace_cfg["path"])] if trace_cfg.get("path") else []
+    _reject_unknown("trace", trace_cfg, {"enabled", "path", "keep_in_memory", "run_id", "print_cost", "wandb", "weave"})
+    enabled = trace_cfg.get("enabled", True)  # master switch: false = no sinks, nothing recorded
+    sinks: list = [JsonlTraceSink(trace_cfg["path"])] if enabled and trace_cfg.get("path") else []
+    print_cfg = trace_cfg.get("print_cost") if enabled else None
+    if print_cfg:
+        sinks.append(PrintTraceSink(show_content=print_cfg == "content"))
+    wandb_cfg = trace_cfg.get("wandb") if enabled else None
+    if wandb_cfg:
+        wandb_cfg = {} if wandb_cfg is True else dict(wandb_cfg)
+        _reject_unknown("trace.wandb", wandb_cfg, {"project", "entity", "run_name"})
+        sinks.append(WandbTraceSink(**wandb_cfg))
+    weave_cfg = trace_cfg.get("weave") if enabled else None
+    if weave_cfg:
+        weave_cfg = {} if weave_cfg is True else dict(weave_cfg)
+        _reject_unknown("trace.weave", weave_cfg, {"project", "entity"})
+        sinks.append(WeaveTraceSink(**weave_cfg))
     tracer = Tracer(
-        *sinks, keep_in_memory=trace_cfg.get("keep_in_memory", True), run_id=trace_cfg.get("run_id")
+        *sinks,
+        keep_in_memory=enabled and trace_cfg.get("keep_in_memory", True),
+        run_id=trace_cfg.get("run_id"),
     )
 
     client_cfg = dict(config.get("client") or {})
@@ -103,5 +143,7 @@ def build_client(config: dict[str, Any] | str | Path, **overrides: Any) -> LLMCl
         "tracer": tracer,
         "max_attempts": client_cfg.get("max_attempts", 3),
     }
+    if transport is not None:
+        kwargs["transport"] = transport
     kwargs.update(overrides)
     return LLMClient(**kwargs)

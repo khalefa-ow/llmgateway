@@ -69,7 +69,9 @@ class RouteSelector:
         self.policy = policy or SelectionPolicy()
         self.env = env if env is not None else os.environ
 
-    def _reject_reason(self, offer: Offer, policy: SelectionPolicy, snapshot: str | None) -> str | None:
+    def _reject_reason(
+        self, offer: Offer, policy: SelectionPolicy, snapshot: str | None, quantizations: frozenset[str] = frozenset()
+    ) -> str | None:
         family = "openrouter" if offer.route == "openrouter" else offer.provider
         if policy.providers is not None and family not in policy.providers:
             return f"provider {family} not enabled"
@@ -81,7 +83,10 @@ class RouteSelector:
             return "snapshot not pinned by route"
         if offer.variant and not policy.allow_any_variant and offer.variant not in policy.allowed_variants:
             return f"variant :{offer.variant} not allowed"
-        if offer.quantization and offer.quantization.lower() in policy.excluded_quantizations:
+        if quantizations:  # explicitly requested in the model name: overrides the default exclusion
+            if (offer.quantization or "").lower() not in quantizations:
+                return f"quantization {offer.quantization or 'unspecified'} not in requested {sorted(quantizations)}"
+        elif offer.quantization and offer.quantization.lower() in policy.excluded_quantizations:
             return f"quantization {offer.quantization} excluded"
         if policy.min_context_length and (offer.context_length or 0) < policy.min_context_length:
             return "context too short"
@@ -98,7 +103,7 @@ class RouteSelector:
         rejected: list[tuple[Offer, str]] = []
         for source in self.sources:
             for offer in source.find(query):
-                reason = self._reject_reason(offer, policy, query.snapshot)
+                reason = self._reject_reason(offer, policy, query.snapshot, query.quantizations)
                 if reason:
                     rejected.append((offer, reason))
                 else:

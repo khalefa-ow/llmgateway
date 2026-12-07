@@ -10,7 +10,13 @@ from llmgateway.catalog import (
     ProviderSpec,
     StaticPriceSource,
 )
-from llmgateway.client import CompletionResult, LiteLLMTransport, LLMClient, TransportResult
+from llmgateway.client import (
+    CompletionResult,
+    LiteLLMTransport,
+    LLMClient,
+    SubscriptionProxy,
+    TransportResult,
+)
 from llmgateway.config import build_client, load_config, policy_from_config
 from llmgateway.names import ModelName, canonical_key, parse_model_name, parse_query
 from llmgateway.selector import (
@@ -20,7 +26,7 @@ from llmgateway.selector import (
     RouteSelector,
     SelectionPolicy,
 )
-from llmgateway.tracing import JsonlTraceSink, Tracer, TraceRecord
+from llmgateway.tracing import JsonlTraceSink, PrintTraceSink, Tracer, TraceRecord, WandbTraceSink, WeaveTraceSink
 
 __all__ = [
     "DEFAULT_PROVIDERS",
@@ -28,6 +34,9 @@ __all__ = [
     "CompletionResult",
     "JsonFetcher",
     "JsonlTraceSink",
+    "PrintTraceSink",
+    "WandbTraceSink",
+    "WeaveTraceSink",
     "LLMClient",
     "LiteLLMPriceSource",
     "LiteLLMTransport",
@@ -43,6 +52,7 @@ __all__ = [
     "StaticPriceSource",
     "TraceRecord",
     "Tracer",
+    "SubscriptionProxy",
     "TransportResult",
     "build_client",
     "canonical_key",

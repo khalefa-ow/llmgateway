@@ -6,3 +6,6 @@ dist/
 .env
 .llmgateway/
 *.sqlite
+wandb/
+llmgateway.yaml
+.weave/

@@ -93,7 +93,7 @@ class PriceSource(Protocol):
 
 def _default_cache_dir() -> Path:
     if env := os.environ.get("LLMGATEWAY_CACHE_DIR"):
-        return Path(env)
+        return Path(env).expanduser()
     base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
     return Path(base) / "llmgateway"
 
@@ -114,7 +114,7 @@ class JsonFetcher:
         get: Callable[[str], Any] = _urllib_get,
         use_disk_cache: bool = True,
     ) -> None:
-        self.cache_dir = Path(cache_dir) if cache_dir else _default_cache_dir() / "catalog"
+        self.cache_dir = Path(cache_dir).expanduser() if cache_dir else _default_cache_dir() / "catalog"
         self.ttl_seconds = ttl_seconds
         self.get = get
         self.use_disk_cache = use_disk_cache
