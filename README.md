@@ -100,6 +100,8 @@ W&B; set `WANDB_API_KEY`, or `WANDB_MODE=offline`. In YAML: `trace: {print_cost:
 ## Try everything
 
 ```bash
+uv run python examples/tracing.py                          # tracing from config: JSONL + cost + summary (offline)
+uv run python examples/tracing.py --real                   # same, via llmgateway.yaml (W&B/Weave if enabled)
 uv run python examples/try_all.py                          # offline: ranking, fallback, cache, trace, YAML
 uv run python examples/try_all.py --online                 # + real price quote (network, no keys)
 uv run python examples/try_all.py --live    # + one real call (needs a provider key)
