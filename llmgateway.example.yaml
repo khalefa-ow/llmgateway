@@ -8,6 +8,7 @@ policy:                       # which routes may be chosen, and how they are ran
   require_credentials: true   # skip routes without an API key in the environment
   excluded_quantizations: [fp4, int4, fp6, int8]         # low-bit endpoints change behaviour
   allowed_variants: []        # e.g. [free]; ":batch" style variants are off by default
+                              # to allow batch routes: allowed_variants: [batch] (CLI: --allow-variant batch)
   excluded_providers: []      # direct provider names or OpenRouter endpoint tags
   min_context_length: null
   input_tokens: 1500          # workload shape used for cost ranking
