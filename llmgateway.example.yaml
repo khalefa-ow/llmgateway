@@ -30,7 +30,7 @@ trace:                        # metadata-only traces (no prompts or responses un
   keep_in_memory: true
   run_id: null                # null = generate
   print_cost: false           # true: cost per call to stderr; "content": also request and response text
-  wandb: false                # true, or {project: llmgateway, entity: null, run_name: null}; needs WANDB_API_KEY
+  wandb: false                # true, or {project: llmgateway, entity: null, run_name: null, dir: .llmgateway}; needs WANDB_API_KEY
                               # logs metadata only (cost, tokens, latency, model); never prompts or responses
   weave: false                # true, or {project: llmgateway, entity: null}: W&B Weave "Traces" tab; metadata only
 

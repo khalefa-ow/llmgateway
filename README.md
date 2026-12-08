@@ -89,6 +89,7 @@ Pass `show_content=True` to also print the request messages and response text (o
 prompts can be sensitive). In YAML: `print_cost: content`.
 `WandbTraceSink` logs the same metadata (cost, tokens, latency, route; never prompt/response text) to
 W&B; set `WANDB_API_KEY`, or `WANDB_MODE=offline`. In YAML: `trace: {print_cost: true, wandb: true}`.
+Run files are written to `.llmgateway/wandb` by default; override with `WandbTraceSink(dir=...)`, YAML `wandb: {dir: ...}`, or `WANDB_DIR`.
 
 ## TODO
 
