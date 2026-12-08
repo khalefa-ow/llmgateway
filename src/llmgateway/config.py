@@ -91,7 +91,9 @@ def build_client(
         use_disk_cache=catalog.get("use_disk_cache", True),
     )
     sub_cfg = dict(config.get("subscription") or {})
-    _reject_unknown("subscription", sub_cfg, {"enabled", "base_url", "proxy_key_env", "oauth_token_env"})
+    _reject_unknown(
+        "subscription", sub_cfg, {"enabled", "base_url", "proxy_key_env", "oauth_token_env", "identity_prompt"}
+    )
     env: dict[str, str] | None = None
     transport = None
     if sub_cfg.get("enabled", False):

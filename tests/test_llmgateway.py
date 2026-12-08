@@ -337,6 +337,20 @@ def test_subscription_proxy_headers_and_config(monkeypatch):
     assert client.selector.env["ANTHROPIC_API_KEY"]
 
 
+def test_subscription_identity_prompt_is_prepended_once():
+    from llmgateway import SubscriptionProxy
+    from llmgateway.client import CLAUDE_CODE_IDENTITY
+
+    proxy = SubscriptionProxy("http://proxy:4000")
+    user = [{"role": "user", "content": "Hi"}]
+    out = proxy.with_identity(user)
+    assert out[0] == {"role": "system", "content": CLAUDE_CODE_IDENTITY}
+    assert out[1:] == user
+    assert proxy.with_identity(out) == out  # no duplicate on a second pass
+    assert user == [{"role": "user", "content": "Hi"}]  # input list not mutated
+    assert SubscriptionProxy("http://p", identity_prompt=None).with_identity(user) == user
+
+
 def test_proxy_config_and_env(tmp_path):
     from llmgateway.cli import main
     from llmgateway.proxy import build_command, check_env, write_proxy_config

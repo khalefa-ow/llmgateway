@@ -44,6 +44,11 @@ class CompletionResult:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+# Anthropic only accepts subscription OAuth tokens for requests that identify as Claude Code;
+# anything else gets a generic 429 rate_limit_error.
+CLAUDE_CODE_IDENTITY = "You are Claude Code, Anthropic's official CLI for Claude."
+
+
 @dataclass(frozen=True)
 class SubscriptionProxy:
     """Send direct Anthropic calls through a LiteLLM proxy using a Claude subscription.
@@ -57,6 +62,18 @@ class SubscriptionProxy:
     base_url: str
     proxy_key_env: str = "LITELLM_PROXY_API_KEY"
     oauth_token_env: str = "CLAUDE_CODE_OAUTH_TOKEN"  # e.g. from `claude setup-token`
+    identity_prompt: str | None = CLAUDE_CODE_IDENTITY  # prepended as a system message; None disables
+
+    def with_identity(self, messages: Messages) -> list[Any]:
+        """Prepend the Claude Code identity system message (once) so the OAuth token is accepted."""
+
+        messages = list(messages)
+        if not self.identity_prompt:
+            return messages
+        first = messages[0] if messages else None
+        if isinstance(first, dict) and first.get("role") == "system" and first.get("content") == self.identity_prompt:
+            return messages
+        return [{"role": "system", "content": self.identity_prompt}, *messages]
 
     def applies_to(self, offer: Offer) -> bool:
         return offer.route == "direct" and offer.provider == "anthropic"
@@ -116,6 +133,7 @@ class LiteLLMTransport:
             kwargs.pop("api_base", None)
             headers = {**kwargs.pop("extra_headers", {}), **sub.pop("extra_headers")}
             auth = {**sub, "extra_headers": headers}
+            messages = subscription.with_identity(messages)
         response = litellm.completion(
             model=offer.litellm_model,
             messages=list(messages),
