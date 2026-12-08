@@ -123,7 +123,7 @@ def build_client(
     wandb_cfg = trace_cfg.get("wandb") if enabled else None
     if wandb_cfg:
         wandb_cfg = {} if wandb_cfg is True else dict(wandb_cfg)
-        _reject_unknown("trace.wandb", wandb_cfg, {"project", "entity", "run_name"})
+        _reject_unknown("trace.wandb", wandb_cfg, {"project", "entity", "run_name", "dir"})
         sinks.append(WandbTraceSink(**wandb_cfg))
     weave_cfg = trace_cfg.get("weave") if enabled else None
     if weave_cfg:

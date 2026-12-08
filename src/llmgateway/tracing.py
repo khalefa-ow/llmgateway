@@ -155,15 +155,19 @@ class WandbTraceSink:
     """
 
     def __init__(self, project: str = "llmgateway", entity: str | None = None, run_name: str | None = None,
-                 run: Any = None) -> None:
+                 run: Any = None, dir: str | None = None) -> None:
         if run is None:
             import os
+            from pathlib import Path
 
             import wandb
 
             # wandb would otherwise auto-init Weave with autopatching on, which records full prompts.
             os.environ.setdefault("WANDB_DISABLE_WEAVE", "true")
-            run = wandb.init(project=project, entity=entity, name=run_name, reinit=True)
+            # Run files go to <dir>/wandb; default .llmgateway/wandb (WANDB_DIR still wins if set).
+            base = Path(dir or os.environ.get("WANDB_DIR") or ".llmgateway").expanduser()
+            base.mkdir(parents=True, exist_ok=True)
+            run = wandb.init(project=project, entity=entity, name=run_name, dir=str(base), reinit=True)
         self.run = run
         self.total = 0.0
 
