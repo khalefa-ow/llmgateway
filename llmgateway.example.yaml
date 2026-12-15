@@ -45,3 +45,6 @@ subscription:                 # use a Claude subscription via a LiteLLM proxy (d
   base_url: http://localhost:4000
   proxy_key_env: LITELLM_PROXY_API_KEY      # env var holding the LiteLLM virtual key
   oauth_token_env: CLAUDE_CODE_OAUTH_TOKEN  # env var holding the subscription OAuth token
+
+# Codex needs no YAML section: install llmgateway[codex], complete LiteLLM's one-time ChatGPT OAuth
+# login, then call sub/openai/<model>. `llmgateway proxy` also exposes gpt-* and codex-* mappings.

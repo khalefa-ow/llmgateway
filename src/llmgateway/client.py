@@ -14,7 +14,7 @@ from llmgateway.selector import RankedOffer, RouteSelector
 from llmgateway.tracing import Tracer, TraceRecord
 
 Messages = Sequence[dict[str, Any]]
-SUBSCRIPTION_PREFIX = "sub/"  # model "sub/anthropic/<model>" is called via the subscription proxy
+SUBSCRIPTION_PREFIX = "sub/"  # e.g. sub/anthropic/<model> or sub/openai/<model>
 SUBSCRIPTION_SOURCE = "subscription"
 
 
@@ -122,10 +122,12 @@ class LiteLLMTransport:
             kwargs.setdefault("api_base", offer.api_base)
         auth: dict[str, Any] = {"api_key": self.env.get(offer.api_key_env)}
         subscription = self.subscription
-        if offer.source == SUBSCRIPTION_SOURCE and subscription is None:  # explicit sub/ model
+        is_claude_subscription = offer.source == SUBSCRIPTION_SOURCE and offer.provider == "anthropic"
+        is_codex_subscription = offer.source == SUBSCRIPTION_SOURCE and offer.provider == "openai"
+        if is_claude_subscription and subscription is None:  # explicit sub/anthropic model
             subscription = SubscriptionProxy(self.env.get("LITELLM_PROXY_URL") or "http://localhost:4000")
-        if subscription is not None and (offer.source == SUBSCRIPTION_SOURCE or subscription.applies_to(offer)):
-            if offer.source == SUBSCRIPTION_SOURCE:  # explicit sub/ model: start the proxy if needed
+        if subscription is not None and (is_claude_subscription or subscription.applies_to(offer)):
+            if is_claude_subscription:  # explicit sub/anthropic model: start the proxy if needed
                 from llmgateway.proxy import ensure_proxy
 
                 ensure_proxy(subscription.base_url, self.env)
@@ -134,6 +136,10 @@ class LiteLLMTransport:
             headers = {**kwargs.pop("extra_headers", {}), **sub.pop("extra_headers")}
             auth = {**sub, "extra_headers": headers}
             messages = subscription.with_identity(messages)
+        elif is_codex_subscription:
+            # LiteLLM's chatgpt/ provider owns OAuth login and token refresh. Passing even a
+            # placeholder API key would select API billing instead of the ChatGPT subscription.
+            auth = {}
         response = litellm.completion(
             model=offer.litellm_model,
             messages=list(messages),
@@ -184,19 +190,35 @@ class LLMClient:
         self.max_attempts = max(1, max_attempts)
 
     def quote(self, model: str, **policy_overrides: Any) -> list[RankedOffer]:
-        """Rank routes. ``sub/<provider>/<model>`` pins that provider's direct route and marks
-        the offers to be called through the Claude subscription proxy."""
+        """Rank subscription routes.
+
+        ``sub/anthropic/<model>`` uses the Claude subscription proxy. ``sub/openai/<model>``
+        uses LiteLLM's ``chatgpt/`` provider and its persisted ChatGPT OAuth login.
+        """
 
         if not model.startswith(SUBSCRIPTION_PREFIX):
             return self.selector.rank(model, **policy_overrides)
         provider, _, name = model[len(SUBSCRIPTION_PREFIX):].partition("/")
-        if provider != "anthropic" or not name:
-            raise ValueError(f"expected sub/anthropic/<model>, got {model!r}")
+        if provider not in {"anthropic", "openai"} or not name:
+            raise ValueError(f"expected sub/anthropic/<model> or sub/openai/<model>, got {model!r}")
         overrides = {**policy_overrides, "providers": (provider,), "require_credentials": False}
-        return [
-            replace(r, offer=replace(r.offer, source=SUBSCRIPTION_SOURCE))
-            for r in self.selector.rank(name, **overrides)
-        ]
+        ranked = self.selector.rank(name, **overrides)
+        if provider == "openai":
+            return [
+                replace(
+                    r,
+                    estimated_cost=0.0,
+                    offer=replace(
+                        r.offer,
+                        litellm_model=f"chatgpt/{r.offer.model_id}",
+                        input_cost_per_token=0.0,
+                        output_cost_per_token=0.0,
+                        source=SUBSCRIPTION_SOURCE,
+                    ),
+                )
+                for r in ranked
+            ]
+        return [replace(r, offer=replace(r.offer, source=SUBSCRIPTION_SOURCE)) for r in ranked]
 
     def cheapest(self, model: str, **policy_overrides: Any) -> Offer:
         return self.selector.cheapest(model, **policy_overrides)

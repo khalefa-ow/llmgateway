@@ -1,7 +1,7 @@
 # llmgateway
 
-Call any LLM through its **cheapest available route**: OpenRouter endpoints, or direct
-OpenAI / Anthropic / DeepSeek (and other LiteLLM providers), with metadata-only **tracing** and
+Call any LLM through its **cheapest available route**: OpenRouter endpoints, direct
+OpenAI / Anthropic / DeepSeek (and other LiteLLM providers), or Claude and Codex subscriptions, with metadata-only **tracing** and
 an opt-in **response cache**. Depends on `litellm` (live calls) and `pyyaml`.
 
 ## Install (from another project)
@@ -172,3 +172,26 @@ and pick "Claude account with subscription". From Python: `LiteLLMTransport(subs
 The proxy is also inferred from `LITELLM_PROXY_URL`. Direct Anthropic routes (chosen by the model name) then go through the proxy (`x-litellm-api-key` + `Authorization: Bearer`
 OAuth token) and no `ANTHROPIC_API_KEY` is needed. Other routes are unchanged. LiteLLM reports
 cost at API list prices even though Anthropic bills the subscription.
+
+## Codex subscription
+
+Use a ChatGPT plan that includes Codex through LiteLLM's native `chatgpt/` provider. Install the
+required OAuth support and sign in once from an interactive terminal:
+
+```bash
+uv add "llmgateway[codex]"
+uv run python -c "from litellm.llms.chatgpt.authenticator import Authenticator; Authenticator().get_access_token()"
+```
+
+The login is stored by LiteLLM under `~/.config/litellm/chatgpt/auth.json` and refreshed there.
+Then pin a call to the subscription route; no `OPENAI_API_KEY` is used, and its quoted cost is zero:
+
+```python
+client.complete("sub/openai/gpt-6-luna", [{"role": "user", "content": "Hello"}])
+```
+
+Use a model available to your ChatGPT plan. For a shared local gateway, `llmgateway proxy` now also
+generates `gpt-* -> chatgpt/gpt-*` and `codex-* -> chatgpt/codex-*` mappings. Sign in on the proxy
+host before starting it; the proxy cannot perform the interactive device login itself. All gateway
+users share that host login. ChatGPT subscription calls use the Responses API internally, while
+`LLMClient.complete` uses LiteLLM's Chat Completions bridge.

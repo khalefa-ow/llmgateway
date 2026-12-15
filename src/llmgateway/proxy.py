@@ -1,8 +1,9 @@
-"""Bundled LiteLLM proxy for using a Claude subscription (``llmgateway proxy``).
+"""Bundled LiteLLM proxy for using Claude and Codex subscriptions (``llmgateway proxy``).
 
 Follows https://docs.litellm.ai/docs/tutorials/claude_code_max_subscription : the proxy exposes
 ``anthropic/*`` so Claude Code (or ``SubscriptionProxy`` clients) can send their subscription OAuth
-token, which LiteLLM forwards to Anthropic. Requires litellm >= 1.81.14. PostgreSQL (``DATABASE_URL``) is optional: without it the master key
+token, which LiteLLM forwards to Anthropic. ``gpt-*`` and ``codex-*`` use the proxy host's
+persisted ChatGPT OAuth login. Requires litellm >= 1.109.0. PostgreSQL (``DATABASE_URL``) is optional: without it the master key
 is the gateway key and there is no dashboard, virtual keys or spend logs.
 """
 
@@ -15,7 +16,7 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-MIN_LITELLM = (1, 81, 14)
+MIN_LITELLM = (1, 109, 0)
 DEFAULT_CONFIG_PATH = Path(".llmgateway/litellm_proxy.yaml")
 
 PROXY_CONFIG = """\
@@ -24,6 +25,16 @@ model_list:
   - model_name: "anthropic/*"
     litellm_params:
       model: "anthropic/*"
+  - model_name: "gpt-*"
+    litellm_params:
+      model: "chatgpt/gpt-*"
+    model_info:
+      mode: responses
+  - model_name: "codex-*"
+    litellm_params:
+      model: "chatgpt/codex-*"
+    model_info:
+      mode: responses
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
@@ -56,7 +67,7 @@ def check_litellm_version() -> None:
         raise RuntimeError("install llmgateway[proxy] to run the proxy") from exc
     parts = tuple(int(p) for p in raw.split(".")[:3] if p.isdigit())
     if parts < MIN_LITELLM:
-        raise RuntimeError(f"litellm {raw} is too old; the subscription proxy needs >= 1.81.14")
+        raise RuntimeError(f"litellm {raw} is too old; the subscription proxy needs >= 1.109.0")
 
 
 def build_command(config: Path, host: str, port: int) -> list[str]:

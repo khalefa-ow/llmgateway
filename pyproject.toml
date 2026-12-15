@@ -15,6 +15,7 @@ dependencies = [
 
 [project.optional-dependencies]
 proxy = ["litellm[proxy]>=1.112"]
+codex = ["litellm[mcp]>=1.112.2"]
 dev = ["pytest>=8.2"]
 wandb = [
     "wandb>=0.31.3",

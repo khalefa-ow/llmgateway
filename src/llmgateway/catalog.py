@@ -274,7 +274,9 @@ class LiteLLMPriceSource:
         index: dict[str, list[Offer]] = {}
         seen: set[tuple[str, str]] = set()
         for name, entry in self._load().items():
-            if not isinstance(entry, dict) or entry.get("mode", "chat") != "chat":
+            # LiteLLM bridges Responses models through completion(); Codex models are catalogued
+            # as "responses", while embeddings and other non-text-generation modes stay excluded.
+            if not isinstance(entry, dict) or entry.get("mode", "chat") not in {"chat", "responses"}:
                 continue
             provider = entry.get("litellm_provider")
             prompt = _price(entry.get("input_cost_per_token"))

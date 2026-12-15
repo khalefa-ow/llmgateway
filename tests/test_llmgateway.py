@@ -59,6 +59,8 @@ LITELLM_PRICES = {
                                    "input_cost_per_token": 3e-6, "output_cost_per_token": 1.5e-5},
     "gpt-4o-mini": {"litellm_provider": "openai", "mode": "chat",
                     "input_cost_per_token": 1.5e-7, "output_cost_per_token": 6e-7},
+    "gpt-5.3-codex": {"litellm_provider": "openai", "mode": "responses",
+                      "input_cost_per_token": 1.75e-6, "output_cost_per_token": 1.4e-5},
     "azure/gpt-4o-mini": {"litellm_provider": "azure", "mode": "chat",
                           "input_cost_per_token": 1.0e-7, "output_cost_per_token": 5e-7},
     "openrouter/openai/gpt-4o-mini": {"litellm_provider": "openrouter", "mode": "chat",
@@ -140,6 +142,12 @@ def test_direct_providers_dedupe_and_skip_non_chat_and_openrouter_entries(select
     assert next(r.offer.label for r in accepted) == "direct:azure:gpt-4o-mini"
     default = selector.rank("gpt-4o-mini")
     assert default[0].offer.label == "direct:openai:gpt-4o-mini"
+
+
+def test_responses_models_are_available_but_embeddings_are_not(selector):
+    offer = selector.cheapest("gpt-5.3-codex", providers=("openai",))
+    assert offer.litellm_model == "openai/gpt-5.3-codex"
+    assert selector.candidates("text-embedding-3-small", providers=("openai",))[0] == []
 
 
 def test_snapshot_query_requires_matching_snapshot(selector):
@@ -360,6 +368,10 @@ def test_proxy_config_and_env(tmp_path):
 
     cfg = yaml.safe_load(path.read_text())
     assert cfg["model_list"][0]["model_name"] == "anthropic/*"
+    assert [(m["model_name"], m["litellm_params"]["model"]) for m in cfg["model_list"][1:]] == [
+        ("gpt-*", "chatgpt/gpt-*"), ("codex-*", "chatgpt/codex-*"),
+    ]
+    assert all(m["model_info"]["mode"] == "responses" for m in cfg["model_list"][1:])
     assert cfg["general_settings"]["master_key"] == "os.environ/LITELLM_MASTER_KEY"
     assert check_env({}) == ["LITELLM_MASTER_KEY"]
     assert "database_url" not in path.read_text()
@@ -402,7 +414,35 @@ def test_sub_prefix_uses_subscription(monkeypatch):
     assert seen["api_base"] == "http://localhost:4000"
     assert seen["extra_headers"]["Authorization"] == "Bearer tok"
     with __import__("pytest").raises(ValueError):
-        client.quote("sub/openai/gpt-4o")
+        client.quote("sub/gemini/gemini-pro")
+
+
+def test_codex_sub_prefix_uses_chatgpt_oauth_without_api_key(monkeypatch):
+    import sys, types
+    from llmgateway import LLMClient, LiteLLMTransport, Offer, RouteSelector, SelectionPolicy, StaticPriceSource
+
+    offer = Offer(route="direct", provider="openai", model_id="gpt-5.3-codex", litellm_model="openai/gpt-5.3-codex",
+                  key="gpt-5-3-codex", input_cost_per_token=1e-6, output_cost_per_token=2e-6,
+                  api_key_env="OPENAI_API_KEY")
+    seen = {}
+
+    def completion(**kw):
+        seen.update(kw)
+        msg = types.SimpleNamespace(content="ok")
+        usage = types.SimpleNamespace(prompt_tokens=3, completion_tokens=2, cost=0)
+        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)], usage=usage, id="codex-1")
+
+    monkeypatch.setitem(sys.modules, "litellm", types.SimpleNamespace(completion=completion))
+    selector = RouteSelector([StaticPriceSource([offer])], SelectionPolicy(), env={})
+    client = LLMClient(selector=selector, transport=LiteLLMTransport(env={}))
+
+    quote = client.quote("sub/openai/gpt-5.3-codex")
+    assert quote[0].offer.litellm_model == "chatgpt/gpt-5.3-codex"
+    assert quote[0].estimated_cost == 0
+    result = client.complete("sub/openai/gpt-5.3-codex", [{"role": "user", "content": "hi"}])
+    assert result.content == "ok" and result.priced_cost == 0
+    assert seen["model"] == "chatgpt/gpt-5.3-codex"
+    assert "api_key" not in seen
 
 
 def test_print_and_wandb_sinks(capsys):

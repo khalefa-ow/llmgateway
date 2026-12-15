@@ -53,7 +53,7 @@ def main(argv: list[str] | None = None) -> int:
     quote.add_argument("--show-rejected", action="store_true")
     quote.add_argument("--json", action="store_true")
     quote.add_argument("--env-file", default=".env", help="loaded if present; never overrides the environment")
-    proxy = sub.add_parser("proxy", help="run the bundled LiteLLM proxy for Claude subscriptions")
+    proxy = sub.add_parser("proxy", help="run the bundled LiteLLM proxy for Claude/Codex subscriptions")
     proxy.add_argument("--host", default="127.0.0.1")
     proxy.add_argument("--port", type=int, default=4000)
     proxy.add_argument("--config", default=".llmgateway/litellm_proxy.yaml", help="where to write the proxy config")

@@ -1975,6 +1975,11 @@ wheels = [
 ]
 
 [package.optional-dependencies]
+mcp = [
+    { name = "httpx2" },
+    { name = "mcp" },
+    { name = "pydantic" },
+]
 proxy = [
     { name = "alembic" },
     { name = "apscheduler" },
@@ -2071,6 +2076,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+codex = [
+    { name = "litellm", extra = ["mcp"] },
+]
 dev = [
     { name = "pytest" },
 ]
@@ -2087,13 +2095,14 @@ weave = [
 [package.metadata]
 requires-dist = [
     { name = "litellm", specifier = ">=1.112.2" },
+    { name = "litellm", extras = ["mcp"], marker = "extra == 'codex'", specifier = ">=1.112.2" },
     { name = "litellm", extras = ["proxy"], marker = "extra == 'proxy'", specifier = ">=1.112" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.2" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "wandb", marker = "extra == 'wandb'", specifier = ">=0.31.3" },
     { name = "weave", marker = "extra == 'weave'", specifier = ">=0.54.1" },
 ]
-provides-extras = ["proxy", "dev", "wandb", "weave"]
+provides-extras = ["proxy", "codex", "dev", "wandb", "weave"]
 
 [[package]]
 name = "mako"
