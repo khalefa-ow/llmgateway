@@ -140,6 +140,13 @@ class LiteLLMTransport:
             # LiteLLM's chatgpt/ provider owns OAuth login and token refresh. Passing even a
             # placeholder API key would select API billing instead of the ChatGPT subscription.
             auth = {}
+        if "_responses" in kwargs:
+            from llmgateway.responses import request_response
+
+            return request_response(
+                litellm.responses, offer, messages, kwargs.pop("_responses"),
+                kwargs.pop("_on_event", None), {**auth, **kwargs},
+            )
         response = litellm.completion(
             model=offer.litellm_model,
             messages=list(messages),
@@ -256,6 +263,7 @@ class LLMClient:
         use_cache: bool = True,
         tags: dict[str, str] | None = None,
         policy: dict[str, Any] | None = None,
+        _on_event: Callable[[str], None] | None = None,
         **params: Any,
     ) -> CompletionResult:
         """Call ``model`` via the cheapest route. ``params`` go to the transport (e.g.
@@ -268,6 +276,14 @@ class LLMClient:
 
         def text(reply: str | None) -> tuple[Any, str | None] | None:
             return (list(messages), reply) if self.tracer.wants_text else None
+
+        emitted = False
+
+        def publish(event: str) -> None:
+            nonlocal emitted
+            emitted = True
+            if _on_event:
+                _on_event(event)
 
         for attempt, offer in enumerate(candidates[: self.max_attempts], start=1):
             key = self._cache_key(offer, messages, params)
@@ -288,7 +304,10 @@ class LLMClient:
                     )
             started = time.perf_counter()
             try:
-                result = self.transport(offer, messages, dict(params))
+                options = dict(params)
+                if _on_event:
+                    options["_on_event"] = publish
+                result = self.transport(offer, messages, options)
             except Exception as exc:  # noqa: BLE001 - try the next-cheapest route
                 self._trace(
                     model, offer, attempt, status="failed", cache_hit=False,
@@ -296,6 +315,8 @@ class LLMClient:
                     prompt_sha256=prompt_sha256, error_type=type(exc).__name__, tags=tags,
                     _text=text(None),
                 )
+                if emitted:  # Switching routes would splice two responses together.
+                    raise
                 last_error = exc
                 continue
             latency_ms = (time.perf_counter() - started) * 1000

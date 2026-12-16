@@ -4,6 +4,8 @@ Call any LLM through its **cheapest available route**: OpenRouter endpoints, dir
 OpenAI / Anthropic / DeepSeek (and other LiteLLM providers), or Claude and Codex subscriptions, with metadata-only **tracing** and
 an opt-in **response cache**. Depends on `litellm` (live calls) and `pyyaml`.
 
+For coding agents, see [Codex CLI](#codex-cli) and [Claude Code](#claude-code).
+
 ## Install (from another project)
 
 ```bash
@@ -166,9 +168,7 @@ To send every direct Anthropic route through the proxy instead, enable it in the
 subscription: {enabled: true, base_url: "http://localhost:4000"}
 ```
 
-To use it from Claude Code itself:
-`ANTHROPIC_BASE_URL=http://localhost:4000 ANTHROPIC_CUSTOM_HEADERS="x-litellm-api-key: Bearer $LITELLM_PROXY_API_KEY" claude`
-and pick "Claude account with subscription". From Python: `LiteLLMTransport(subscription=SubscriptionProxy("http://localhost:4000"))`.
+For interactive use, see [Claude Code](#claude-code). From Python: `LiteLLMTransport(subscription=SubscriptionProxy("http://localhost:4000"))`.
 The proxy is also inferred from `LITELLM_PROXY_URL`. Direct Anthropic routes (chosen by the model name) then go through the proxy (`x-litellm-api-key` + `Authorization: Bearer`
 OAuth token) and no `ANTHROPIC_API_KEY` is needed. Other routes are unchanged. LiteLLM reports
 cost at API list prices even though Anthropic bills the subscription.
@@ -195,3 +195,115 @@ generates `gpt-* -> chatgpt/gpt-*` and `codex-* -> chatgpt/codex-*` mappings. Si
 host before starting it; the proxy cannot perform the interactive device login itself. All gateway
 users share that host login. ChatGPT subscription calls use the Responses API internally, while
 `LLMClient.complete` uses LiteLLM's Chat Completions bridge.
+
+## Coding agent setup
+
+Run these Bash examples from the repository root with `uv`, `openssl`, `curl`, and the
+CLI you want to use installed. Use a separate terminal for each agent. Keep each
+agent and its server in the same shell so they share the generated key.
+
+| CLI | Start command | Client base URL | Request path |
+| --- | --- | --- | --- |
+| [Codex CLI](#codex-cli) | `llmgateway serve` | `http://127.0.0.1:4001/v1` | `/v1/responses` |
+| [Claude Code](#claude-code) | `llmgateway proxy` | `http://127.0.0.1:4000` | `/v1/messages` |
+
+Codex uses the native gateway's routing, tracing and optional cache. Claude Code
+uses the bundled LiteLLM proxy and bypasses those native features. The two
+servers can run together. Install their dependencies once from this checkout.
+
+```bash
+uv sync --extra server --extra codex --extra proxy
+```
+
+### Codex CLI
+
+**1. Sign in and start the server.** For a ChatGPT subscription, use a model in the catalog that your plan supports.
+The following example uses `gpt-5`. Run the login command once on the server.
+
+```bash
+.venv/bin/python -c "from litellm.llms.chatgpt.authenticator import Authenticator; Authenticator().get_access_token()"
+export LLMGATEWAY_API_KEY="$(openssl rand -hex 32)"
+.venv/bin/llmgateway serve --config llmgateway.example.yaml --model sub/openai/gpt-5 &
+gateway_pid=$!
+```
+
+**2. Configure the [Codex profile](https://developers.openai.com/codex/config-advanced/#profiles).** Save the following as `~/.codex/gateway.config.toml` for Codex CLI 0.163.0.
+Keep the key out of version control. Remove any legacy `[profiles.gateway]` table
+you added for this profile from the main Codex config before using the file.
+
+```toml
+model_provider = "llmgateway"
+model = "sub/openai/gpt-5"
+
+[model_providers.llmgateway]
+name = "Local gateway"
+base_url = "http://127.0.0.1:4001/v1"
+env_key = "LLMGATEWAY_API_KEY"
+wire_api = "responses"
+```
+
+**3. Verify the model list and launch Codex.** Wait for startup, then run these
+commands in the same shell. The list should contain `sub/openai/gpt-5`. Send a
+short prompt and check the server log for `POST /v1/responses` with HTTP 200.
+
+```bash
+curl -fsS -H "Authorization: Bearer $LLMGATEWAY_API_KEY" http://127.0.0.1:4001/v1/models
+codex --profile gateway
+```
+
+After exiting Codex, run `kill "$gateway_pid"` and `unset LLMGATEWAY_API_KEY`.
+Plain `codex` continues to use your default configuration.
+
+For cost-ranked API routes, use `gpt-5` in
+both places and configure provider API keys on the server. Those routes can incur
+charges. Repeat `--model` to allow additional model IDs. The subscription prefix
+pins the provider and uses the server's ChatGPT login.
+
+The server accepts full input history with `store=false`, including function calls
+and tool results. It forwards live SSE events when `stream=true`. Route fallback
+stops once streaming begins. Provider support for tools and reasoning varies.
+Stored conversations, background jobs, hosted MCP servers and WebSockets are
+unsupported. The example config enables local metadata tracing. Optional SQLite
+caching stores complete outputs including tool arguments and replays identical
+requests, so leave it disabled for sensitive or side-effecting tasks.
+
+### Claude Code
+
+**1. Start the local proxy.** This example uses a single-user proxy without
+PostgreSQL. Its master key doubles as the client key. For a shared proxy, use
+a scoped virtual key as described [above](#claude-subscription-via-litellm-proxy).
+
+```bash
+export LITELLM_PROXY_API_KEY="sk-$(openssl rand -hex 32)"
+LITELLM_MASTER_KEY="$LITELLM_PROXY_API_KEY" .venv/bin/llmgateway proxy --port 4000 &
+```
+
+**2. Check the proxy and launch Claude Code.** Wait for startup, then run the
+following in the same shell. The subshell keeps your usual Claude settings intact.
+Use the root URL because Claude Code adds the Messages API path itself.
+
+```bash
+curl -fsS -H "Authorization: Bearer $LITELLM_PROXY_API_KEY" http://127.0.0.1:4000/v1/models
+(
+  unset ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_MODEL
+  export ANTHROPIC_BASE_URL=http://127.0.0.1:4000
+  export ANTHROPIC_CUSTOM_HEADERS="x-litellm-api-key: Bearer $LITELLM_PROXY_API_KEY"
+  claude
+)
+```
+
+**3. Verify the subscription.** Choose **Claude account with subscription** if
+prompted, complete browser sign-in, then use `/model` to select an available
+Claude model. Send a short prompt and check the proxy log for a successful
+`POST /v1/messages`. Claude Code supplies its own OAuth login. The custom header
+authenticates to LiteLLM. You can skip `claude setup-token` for this workflow.
+
+If Claude Code still selects API billing, check `apiKeyHelper` and authentication
+variables in your user and project settings. See the
+[LiteLLM subscription guide](https://docs.litellm.ai/docs/tutorials/claude_code_max_subscription).
+For a 401 from either local server, check that the client and server share the
+same key. Rerunning a key generation command changes the client key.
+
+After exiting Claude Code, use `jobs` to find the proxy job, bring it to the
+foreground with `fg %1` (replace `1` with its job number), and press Ctrl+C.
+Run `unset LITELLM_PROXY_API_KEY` to clear the shell variable.

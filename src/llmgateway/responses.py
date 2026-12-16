@@ -1,0 +1,143 @@
+"""Stateless Responses API adapter for local Codex clients."""
+
+import asyncio
+import json
+import secrets
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from llmgateway.client import LLMClient, TransportResult
+from llmgateway.selector import NoOfferError
+
+# Never forward arbitrary client kwargs to LiteLLM (credentials, base URL, etc.).
+FIELDS = {
+    "instructions", "tools", "tool_choice", "parallel_tool_calls", "reasoning",
+    "text", "max_output_tokens", "temperature", "top_p", "include", "stream",
+    "truncation", "prompt_cache_key", "service_tier",
+}
+TERMINAL = {"response.completed", "response.incomplete", "response.failed"}
+
+
+def request_response(call, offer, messages, options, publish, transport):
+    """Keep structured output and all stream events intact for cache replay."""
+    response = call(model=offer.litellm_model, input=list(messages), store=False,
+                    **options, **transport)
+    if publish:
+        events = []
+        for event in response:
+            data = event.model_dump_json()
+            if event.type in TERMINAL:
+                if event.type == "response.failed":
+                    raise RuntimeError("Provider failed")
+                response = event.response
+                events.append(data)
+                break
+            if event.type == "error":
+                raise RuntimeError("Provider stream error")
+            events.append(data)
+            publish(data)
+        else:
+            raise RuntimeError("Missing terminal event")
+        content = json.dumps(events)
+    else:
+        if getattr(response, "status", None) == "failed":
+            raise RuntimeError("Provider failed")
+        content = response.model_dump_json()
+    usage = getattr(response, "usage", None)
+    hidden = getattr(response, "_hidden_params", None) or {}
+    return TransportResult(
+        content, getattr(usage, "input_tokens", None), getattr(usage, "output_tokens", None),
+        hidden.get("response_cost"), getattr(response, "id", None),
+    )
+
+
+def error(message, status):
+    return JSONResponse({"error": {"message": message, "type": "gateway_error"}}, status)
+
+
+def frame(data):
+    return f"event: {json.loads(data)['type']}\ndata: {data}\n\n"
+
+
+async def stream(client, kwargs):
+    loop = asyncio.get_running_loop()
+    queue = asyncio.Queue()
+
+    def publish(data):
+        loop.call_soon_threadsafe(queue.put_nowait, data)
+
+    async def run():
+        try:
+            result = await asyncio.to_thread(client.complete, **kwargs, _on_event=publish)
+            events = json.loads(result.content)
+            # The terminal event is held until tracing and cache writes finish.
+            for data in events if result.cached else events[-1:]:
+                await queue.put(data)
+        except Exception as exc:
+            message = "No eligible route" if isinstance(exc, NoOfferError) else "Gateway request failed"
+            await queue.put(json.dumps({"type": "error", "code": "server_error", "message": message}))
+        finally:
+            await queue.put(None)
+
+    task = asyncio.create_task(run())
+    try:
+        while (data := await queue.get()) is not None:
+            yield frame(data)
+    finally:
+        task.cancel()
+
+
+def create_app(client: LLMClient, models: list[str], key: str) -> FastAPI:
+    if not key:
+        raise ValueError("Missing gateway key")
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.middleware("http")
+    async def authenticate(request: Request, call_next):
+        if not secrets.compare_digest(request.headers.get("authorization", "").encode(),
+                                      f"Bearer {key}".encode()):
+            return error("Invalid gateway key", 401)
+        return await call_next(request)
+
+    @app.get("/v1/models")
+    def list_models():
+        return {"object": "list", "data": [
+            {"id": model, "object": "model", "created": 0, "owned_by": "llmgateway"}
+            for model in models
+        ]}
+
+    @app.post("/v1/responses")
+    async def respond(body: dict):
+        model = body.get("model")
+        if model not in models:
+            return error("Model not enabled", 404)
+        if body.get("previous_response_id") or body.get("conversation") or body.get("store"):
+            return error("Supply full input history and store=false", 400)
+        if body.get("background"):
+            return error("Background processing is unsupported", 400)
+        tools = body.get("tools") or []
+        if not isinstance(tools, list) or any(
+            not isinstance(tool, dict) or tool.get("type") == "mcp" for tool in tools
+        ):
+            return error("Expected a tool list without remote MCP servers", 400)
+        messages = body.get("input")
+        if isinstance(messages, str):
+            messages = [{"role": "user", "content": messages}]
+        if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
+            return error("Expected input text or a list of items", 400)
+        if not isinstance(body.get("stream", False), bool):
+            return error("Expected boolean stream", 400)
+        options = {k: body[k] for k in FIELDS if body.get(k) is not None}
+        kwargs = dict(model=model, messages=messages, _responses=options)
+        if options.get("stream"):
+            return StreamingResponse(stream(client, kwargs), media_type="text/event-stream")
+        try:
+            result = await asyncio.to_thread(client.complete, **kwargs)
+            return JSONResponse(json.loads(result.content))
+        except NoOfferError:
+            return error("No eligible route", 400)
+        except Exception:
+            return error("Gateway request failed", 502)
+
+    return app

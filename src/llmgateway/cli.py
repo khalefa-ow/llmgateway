@@ -59,8 +59,28 @@ def main(argv: list[str] | None = None) -> int:
     proxy.add_argument("--config", default=".llmgateway/litellm_proxy.yaml", help="where to write the proxy config")
     proxy.add_argument("--write-config-only", action="store_true", help="write the config and exit")
     proxy.add_argument("--env-file", default=".env", help="loaded if present; never overrides the environment")
+    serve = sub.add_parser("serve", help="serve the Responses API on localhost")
+    serve.add_argument("--model", required=True, action="append", help="allowed gateway model, repeatable")
+    serve.add_argument("--port", type=int, default=4001)
+    serve.add_argument("--config")
+    serve.add_argument("--env-file", default=".env")
     args = parser.parse_args(argv)
     load_env_file(args.env_file)
+
+    if args.command == "serve":
+        from llmgateway.config import build_client
+
+        key = os.getenv("LLMGATEWAY_API_KEY")
+        if not key:
+            parser.error("set LLMGATEWAY_API_KEY")
+        try:
+            import uvicorn
+            from llmgateway.responses import create_app
+        except ImportError as exc:
+            parser.error(f"install llmgateway[server] ({exc})")
+        client = build_client(args.config or {}, env_file=None)
+        uvicorn.run(create_app(client, args.model, key), host="127.0.0.1", port=args.port)
+        return 0
 
     if args.command == "proxy":
         from llmgateway.proxy import run_proxy
