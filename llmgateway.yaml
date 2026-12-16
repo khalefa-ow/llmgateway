@@ -1,0 +1,46 @@
+# llmgateway configuration. Load with:
+#   from llmgateway.config import build_client; client = build_client("llmgateway.yaml")
+# Credentials are NOT configured here (and are rejected if present): set provider env vars
+# such as OPENROUTER_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, DEEPSEEK_API_KEY.
+
+policy:                       # which routes may be chosen, and how they are ranked
+  providers: [openrouter, openai, anthropic, deepseek]   # or: all
+  require_credentials: true   # skip routes without an API key in the environment
+  excluded_quantizations: [fp4, int4, fp6, int8]         # low-bit endpoints change behaviour
+  allowed_variants: []        # e.g. [free]; ":batch" style variants are off by default
+  excluded_providers: []      # direct provider names or OpenRouter endpoint tags
+  min_context_length: null
+  input_tokens: 1500          # workload shape used for cost ranking
+  output_tokens: 80
+  prefer_direct_on_tie: true
+  allow_any_variant: false
+
+client:
+  max_attempts: 3             # offers tried in price order; 1 disables fallback
+
+cache:                        # response cache; stores model outputs on disk
+  enabled: false              # keep off for data that must not persist (e.g. sealed test sets)
+  path: .llmgateway/responses.sqlite   # relative = current dir; ~/ = home dir
+  ttl_seconds: null
+  scope: offer                # offer: exact route+provider | model: survives route changes
+
+trace:                        # metadata-only traces (no prompts or responses unless print_cost: content)
+  enabled: true               # master switch: false turns every sink below off, nothing is recorded
+  path: .llmgateway/traces.jsonl
+  keep_in_memory: true
+  run_id: null                # null = generate
+  print_cost: true           # true: cost per call to stderr; "content": also request and response text
+  wandb: true                # true, or {project: llmgateway, entity: null, run_name: null}; needs WANDB_API_KEY
+                              # logs metadata only (cost, tokens, latency, model); never prompts or responses
+  weave: true                # true, or {project: llmgateway, entity: null}: W&B Weave "Traces" tab; metadata only
+
+catalog:                      # public price catalogs (OpenRouter, LiteLLM)
+  cache_dir: null             # default ~/.cache/llmgateway or $LLMGATEWAY_CACHE_DIR
+  ttl_hours: 24
+  use_disk_cache: true
+
+subscription:                 # use a Claude subscription via a LiteLLM proxy (direct Anthropic routes)
+  enabled: true              # proxy needs v1.81.14+ and `anthropic/*` in its model_list
+  base_url: http://localhost:4000
+  proxy_key_env: LITELLM_PROXY_API_KEY      # env var holding the LiteLLM virtual key
+  oauth_token_env: CLAUDE_CODE_OAUTH_TOKEN  # env var holding the subscription OAuth token

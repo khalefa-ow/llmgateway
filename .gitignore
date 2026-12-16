@@ -4,8 +4,8 @@ __pycache__/
 *.egg-info/
 dist/
 .env
-.llmgateway/
+
 *.sqlite
 wandb/
-llmgateway.yaml
+
 .weave/
