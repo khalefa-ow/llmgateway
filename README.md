@@ -17,13 +17,13 @@ uv add --editable /path/to/llmgateway
 ## Quote prices
 
 ```bash
-llmgateway quote deepseek-chat                 # routes you have API keys for, cheapest first
-llmgateway quote claude-sonnet-4.5 --ignore-credentials --show-rejected
-llmgateway quote gpt-4o-mini --providers all --input-tokens 2000 --output-tokens 50 --json
-llmgateway quote 'deepseek.*(chat|v3)' --regex --all --limit 10   # regex over model ids
-llmgateway quote deepseek-chat --all                              # no filters at all
-llmgateway quote deepseek-chat --providers all --allow-quantized
-llmgateway quote '^deepseek' --regex --group-by-quant --limit 3    # cheapest 3 per quantization
+uv run llmgateway quote deepseek-chat                 # routes you have API keys for, cheapest first
+uv run llmgateway quote claude-sonnet-4.5 --ignore-credentials --show-rejected
+uv run llmgateway quote gpt-4o-mini --providers all --input-tokens 2000 --output-tokens 50 --json
+uv run llmgateway quote 'deepseek.*(chat|v3)' --regex --all --limit 10   # regex over model ids
+uv run llmgateway quote deepseek-chat --all                              # no filters at all
+uv run llmgateway quote deepseek-chat --providers all --allow-quantized
+uv run llmgateway quote '^deepseek' --regex --group-by-quant --limit 3    # cheapest 3 per quantization
 ```
 
 Request a quantization in the model name with `@`: `deepseek-chat@fp8`, or several, `deepseek-chat@fp8,bf16`.
@@ -113,7 +113,7 @@ uv run python examples/try_all.py --live    # + one real call (needs a provider 
 ## Tests
 
 ```bash
-uv run --with pytest --with-editable . pytest   # offline, no keys needed
+uv run --extra dev pytest   # offline, no keys needed
 ```
 
 ## YAML configuration
@@ -132,12 +132,12 @@ variables instead.
 ## Claude subscription via LiteLLM proxy
 
 Follows [LiteLLM's guide](https://docs.litellm.ai/docs/tutorials/claude_code_max_subscription).
-The proxy is bundled: `llmgateway proxy` writes the config (`anthropic/*`) and runs it.
+The proxy is bundled: `uv run llmgateway proxy` writes the config (`anthropic/*`) and runs it.
 
 ```bash
 uv add "llmgateway[proxy]"                      # litellm[proxy] >= 1.81.14
 export LITELLM_MASTER_KEY=sk-admin-...          # choose one
-llmgateway proxy --port 4000                    # no database needed
+uv run llmgateway proxy --port 4000                    # no database needed
 ```
 
 Without a database the master key is the gateway key (use it as `LITELLM_PROXY_API_KEY`). For the
@@ -187,10 +187,10 @@ The login is stored by LiteLLM under `~/.config/litellm/chatgpt/auth.json` and r
 Then pin a call to the subscription route; no `OPENAI_API_KEY` is used, and its quoted cost is zero:
 
 ```python
-client.complete("sub/openai/gpt-6-luna", [{"role": "user", "content": "Hello"}])
+client.complete("sub/chatgpt/gpt-6-luna", [{"role": "user", "content": "Hello"}])
 ```
 
-Use a model available to your ChatGPT plan. For a shared local gateway, `llmgateway proxy` now also
+Use a model available to your ChatGPT plan. For a shared local gateway, `uv run llmgateway proxy` now also
 generates `gpt-* -> chatgpt/gpt-*` and `codex-* -> chatgpt/codex-*` mappings. Sign in on the proxy
 host before starting it; the proxy cannot perform the interactive device login itself. All gateway
 users share that host login. ChatGPT subscription calls use the Responses API internally, while
@@ -204,8 +204,8 @@ agent and its server in the same shell so they share the generated key.
 
 | CLI | Start command | Client base URL | Request path |
 | --- | --- | --- | --- |
-| [Codex CLI](#codex-cli) | `llmgateway serve` | `http://127.0.0.1:4001/v1` | `/v1/responses` |
-| [Claude Code](#claude-code) | `llmgateway proxy` | `http://127.0.0.1:4000` | `/v1/messages` |
+| [Codex CLI](#codex-cli) | `uv run llmgateway serve` | `http://127.0.0.1:4001/v1` | `/v1/responses` |
+| [Claude Code](#claude-code) | `uv run llmgateway proxy` | `http://127.0.0.1:4000` | `/v1/messages` |
 
 Codex uses the native gateway's routing, tracing and optional cache. Claude Code
 uses the bundled LiteLLM proxy and bypasses those native features. The two
@@ -221,9 +221,11 @@ uv sync --extra server --extra codex --extra proxy
 The following example uses `gpt-5`. Run the login command once on the server.
 
 ```bash
-.venv/bin/python -c "from litellm.llms.chatgpt.authenticator import Authenticator; Authenticator().get_access_token()"
+
+
+uv run python -c "from litellm.llms.chatgpt.authenticator import Authenticator; Authenticator().get_access_token()"
 export LLMGATEWAY_API_KEY="$(openssl rand -hex 32)"
-.venv/bin/llmgateway serve --config llmgateway.example.yaml --model sub/openai/gpt-5 &
+uv run llmgateway serve --config llmgateway.example.yaml &
 gateway_pid=$!
 ```
 
@@ -242,8 +244,8 @@ env_key = "LLMGATEWAY_API_KEY"
 wire_api = "responses"
 ```
 
-**3. Verify the model list and launch Codex.** Wait for startup, then run these
-commands in the same shell. The list should contain `sub/openai/gpt-5`. Send a
+**3. Verify authentication and launch Codex.** Wait for startup, then run these
+commands in the same shell. An empty model list is expected by default. Send a
 short prompt and check the server log for `POST /v1/responses` with HTTP 200.
 
 ```bash
@@ -254,10 +256,14 @@ codex --profile gateway
 After exiting Codex, run `kill "$gateway_pid"` and `unset LLMGATEWAY_API_KEY`.
 Plain `codex` continues to use your default configuration.
 
-For cost-ranked API routes, use `gpt-5` in
-both places and configure provider API keys on the server. Those routes can incur
-charges. Repeat `--model` to allow additional model IDs. The subscription prefix
-pins the provider and uses the server's ChatGPT login.
+Each request must supply `model`. Change the client model without restarting the
+server. Retries use the same model ID, so a dated snapshot must be requested
+explicitly. Both `sub/chatgpt/` and `sub/openai/` use the server's ChatGPT login. An unprefixed
+ID such as `gpt-5` can incur API charges using the server's credentials.
+
+By default, anyone with the gateway key can request any eligible model.
+To restrict access, pass `--model` once per allowed ID at startup.
+`GET /v1/models` lists only those explicit restrictions.
 
 The server accepts full input history with `store=false`, including function calls
 and tool results. It forwards live SSE events when `stream=true`. Route fallback
@@ -275,7 +281,7 @@ a scoped virtual key as described [above](#claude-subscription-via-litellm-proxy
 
 ```bash
 export LITELLM_PROXY_API_KEY="sk-$(openssl rand -hex 32)"
-LITELLM_MASTER_KEY="$LITELLM_PROXY_API_KEY" .venv/bin/llmgateway proxy --port 4000 &
+LITELLM_MASTER_KEY="$LITELLM_PROXY_API_KEY" uv run llmgateway proxy --port 4000 &
 ```
 
 **2. Check the proxy and launch Claude Code.** Wait for startup, then run the

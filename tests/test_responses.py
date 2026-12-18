@@ -1,5 +1,6 @@
 import json
 import sys
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -20,12 +21,16 @@ class Payload(BaseModel):
 @pytest.fixture
 def gateway(monkeypatch, tmp_path):
     offer = Offer("direct", "openai", "gpt-test", "openai/gpt-test", "test", 1, 2, "TEST_KEY")
-    selector = SimpleNamespace(rank=lambda model, **kw: [RankedOffer(offer, 1)] * 2)
+    def rank(model, **kw):
+        snapshot = replace(offer, model_id="gpt-test-2025-08-07", litellm_model="openai/gpt-test-2025-08-07")
+        return [RankedOffer(snapshot, 0), RankedOffer(offer, 1), RankedOffer(offer, 2)]
+
+    selector = SimpleNamespace(rank=rank)
     cache = ResponseCache(tmp_path / "cache.db")
     client = LLMClient(selector=selector, cache=cache)
     fake = SimpleNamespace()
     monkeypatch.setitem(sys.modules, "litellm", fake)
-    app = create_app(client, ["gpt-test", "sub/openai/gpt-test"], "test")
+    app = create_app(client, None, "test")
     with TestClient(app, headers={"Authorization": "Bearer test"}) as http:
         yield http, fake, client.tracer.records
     cache.close()
@@ -35,14 +40,16 @@ def test_access_and_validation(gateway):
     http, _, _ = gateway
     assert http.get("/v1/models", headers={"Authorization": ""}).status_code == 401
     assert http.post("/v1/responses", headers={"Authorization": "Bearer wrong"}).status_code == 401
-    assert http.get("/v1/models").json()["data"][0]["id"] == "gpt-test"
-    assert http.post("/v1/responses", json={"model": "other"}).status_code == 404
+    assert http.get("/v1/models").json()["data"] == []
+    for model in (None, "", " ", 42, "sub/bad/name", "other"):
+        assert http.post("/v1/responses", json={"model": model, "input": "hi"}).status_code == 400
     for extra in ({"previous_response_id": "r"}, {"input": 1}, {"store": True},
                   {"stream": "yes"}, {"background": True}, {"tools": [{"type": "mcp"}]}):
         assert http.post("/v1/responses", json={"model": "gpt-test", "input": "hi", **extra}).status_code == 400
 
 
-def test_subscription_and_tool_output(gateway):
+@pytest.mark.parametrize("provider", ["openai", "chatgpt"])
+def test_subscription_and_tool_output(gateway, provider):
     http, fake, records = gateway
     calls = []
 
@@ -52,10 +59,13 @@ def test_subscription_and_tool_output(gateway):
 
     fake.responses = respond
     items = [{"type": "function_call_output", "call_id": "a", "output": "ok"}]
-    body = {"model": "sub/openai/gpt-test", "input": items, "api_base": "ignored", "api_key": "ignored"}
+    body = {"model": f"sub/{provider}/gpt-test", "input": items, "api_base": "ignored", "api_key": "ignored"}
     assert http.post("/v1/responses", json=body).json()["id"] == "r"
     assert calls == [{"model": "chatgpt/gpt-test", "input": items, "store": False}]
-    assert len(records) == 1
+    assert len(records) == 1 and records[0].model == body["model"]
+    assert http.post("/v1/responses", json={"model": "gpt-test", "input": items}).status_code == 200
+    assert calls[1]["model"] == "openai/gpt-test"
+    assert records[1].model == "gpt-test" and not records[1].cache_hit
 
 
 def test_stream_fallback_tools_cache_usage(gateway):
@@ -80,6 +90,7 @@ def test_stream_fallback_tools_cache_usage(gateway):
     assert events[0]["item"] == item
     assert events[1]["type"] == "response.completed"
     assert http.post("/v1/responses", json=body).text == first.text
+    assert [call["model"] for call in calls] == ["openai/gpt-test"] * 2
     assert len(calls) == 2 and calls[1]["tools"] == body["tools"]
     assert records[1].priced_cost == 7 and records[2].cache_hit
 
@@ -96,3 +107,10 @@ def test_partial_stream_never_retries_or_caches(gateway):
         response = http.post("/v1/responses", json={"model": "gpt-test", "input": "hi", "stream": True})
         assert "event: error" in response.text and "secret" not in response.text
     assert len(records) == 2 and all(r.status == "failed" for r in records)
+
+
+def test_optional_allowlist():
+    app = create_app(LLMClient(), ["allowed"], "test")
+    with TestClient(app, headers={"Authorization": "Bearer test"}) as http:
+        assert http.get("/v1/models").json()["data"][0]["id"] == "allowed"
+        assert http.post("/v1/responses", json={"model": "other", "input": "hi"}).status_code == 404

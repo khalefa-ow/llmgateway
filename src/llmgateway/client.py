@@ -18,6 +18,18 @@ SUBSCRIPTION_PREFIX = "sub/"  # e.g. sub/anthropic/<model> or sub/openai/<model>
 SUBSCRIPTION_SOURCE = "subscription"
 
 
+def parse_subscription(model: str) -> tuple[str | None, str]:
+    """Return the catalog provider and model name without changing the request ID."""
+    if not model.startswith(SUBSCRIPTION_PREFIX):
+        return None, model
+    provider, _, name = model.removeprefix(SUBSCRIPTION_PREFIX).partition("/")
+    if provider == "chatgpt":
+        provider = "openai"
+    if provider not in {"anthropic", "openai"} or not name.strip():
+        raise ValueError(f"expected sub/anthropic, sub/openai or sub/chatgpt followed by a model, got {model!r}")
+    return provider, name
+
+
 @dataclass
 class TransportResult:
     content: str
@@ -200,14 +212,12 @@ class LLMClient:
         """Rank subscription routes.
 
         ``sub/anthropic/<model>`` uses the Claude subscription proxy. ``sub/openai/<model>``
-        uses LiteLLM's ``chatgpt/`` provider and its persisted ChatGPT OAuth login.
+        and ``sub/chatgpt/<model>`` use LiteLLM's ``chatgpt/`` provider and its persisted ChatGPT OAuth login.
         """
 
-        if not model.startswith(SUBSCRIPTION_PREFIX):
+        provider, name = parse_subscription(model)
+        if provider is None:
             return self.selector.rank(model, **policy_overrides)
-        provider, _, name = model[len(SUBSCRIPTION_PREFIX):].partition("/")
-        if provider not in {"anthropic", "openai"} or not name:
-            raise ValueError(f"expected sub/anthropic/<model> or sub/openai/<model>, got {model!r}")
         overrides = {**policy_overrides, "providers": (provider,), "require_credentials": False}
         ranked = self.selector.rank(name, **overrides)
         if provider == "openai":
@@ -285,8 +295,9 @@ class LLMClient:
             if _on_event:
                 _on_event(event)
 
+        cache_params = {**params, "_requested_model": model} if "_responses" in params else params
         for attempt, offer in enumerate(candidates[: self.max_attempts], start=1):
-            key = self._cache_key(offer, messages, params)
+            key = self._cache_key(offer, messages, cache_params)
             if self.cache is not None and use_cache:
                 started = time.perf_counter()
                 hit = self.cache.get(key)

@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+import html
 from dataclasses import replace
 from pathlib import Path
 
@@ -60,12 +61,48 @@ def main(argv: list[str] | None = None) -> int:
     proxy.add_argument("--write-config-only", action="store_true", help="write the config and exit")
     proxy.add_argument("--env-file", default=".env", help="loaded if present; never overrides the environment")
     serve = sub.add_parser("serve", help="serve the Responses API on localhost")
-    serve.add_argument("--model", required=True, action="append", help="allowed gateway model, repeatable")
+    serve.add_argument("--model", action="append", help="optionally restrict requested model IDs (repeatable)")
     serve.add_argument("--port", type=int, default=4001)
     serve.add_argument("--config")
     serve.add_argument("--env-file", default=".env")
+    trace_last = sub.add_parser("trace-last", help="show the most recent traced run")
+    trace_last.add_argument("--config", default="llmgateway.example.yaml")
+    trace_last.add_argument("--json", action="store_true")
+    trace_last.add_argument("--content", action="store_true", help="print the latest input and output")
+    trace_last.add_argument("--html", action="store_true", help="render the latest input and output as HTML")
+    trace_last.add_argument("--env-file", default=".env")
     args = parser.parse_args(argv)
     load_env_file(args.env_file)
+
+    if args.command == "trace-last":
+        from llmgateway.config import load_config
+
+        config = load_config(args.config) if args.config else {}
+        path = Path((config.get("trace") or {}).get("path", ".llmgateway/traces.jsonl")).expanduser()
+        if not path.is_file():
+            print(f"trace file not found: {path}", file=sys.stderr)
+            return 1
+        records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        if not records:
+            print(f"no traces in {path}", file=sys.stderr)
+            return 1
+        run_id = records[-1].get("run_id")
+        latest = [record for record in records if record.get("run_id") == run_id]
+        if args.html:
+            record = latest[-1]
+            input_text = html.escape(json.dumps(record.get("input"), indent=2, ensure_ascii=False))
+            output_text = html.escape(str(record.get("output") or ""))
+            print(f"<!doctype html><meta charset='utf-8'><title>llmgateway trace</title>"
+                  f"<h1>Latest llmgateway trace</h1><h2>Input</h2><pre>{input_text}</pre>"
+                  f"<h2>Output</h2><pre>{output_text}</pre>")
+        elif args.content:
+            record = latest[-1]
+            print(json.dumps({"input": record.get("input"), "output": record.get("output")}, indent=2))
+        elif args.json:
+            print(json.dumps(latest, indent=2))
+        else:
+            print(json.dumps(latest[-1], indent=2))
+        return 0
 
     if args.command == "serve":
         from llmgateway.config import build_client

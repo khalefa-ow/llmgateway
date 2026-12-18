@@ -39,8 +39,13 @@ class TraceRecord:
     # In-memory only, for console display. Never serialized (see to_dict).
     _text: tuple[Any, str | None] | None = field(default=None, repr=False, compare=False)
 
+    @property
+    def model(self) -> str:
+        return self.requested_model
+
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
+        data["model"] = self.model
         data.pop("_text", None)
         return data
 
@@ -176,7 +181,8 @@ class WandbTraceSink:
         if record.status == "succeeded" and not record.cache_hit:
             self.total += cost or 0.0
         self.run.log({
-            "route": record.route, "provider": record.provider, "model": record.provider_model_id,
+            "route": record.route, "provider": record.provider, "model": record.model,
+            "provider_model_id": record.provider_model_id,
             "requested_model": record.requested_model, "status": record.status, "cache_hit": record.cache_hit,
             "attempt": record.attempt, "latency_ms": record.latency_ms,
             "input_tokens": record.input_tokens, "output_tokens": record.output_tokens,
@@ -196,14 +202,17 @@ class WeaveTraceSink:
     and responses. Needs ``WANDB_API_KEY`` (or ``wandb login``).
     """
 
-    def __init__(self, project: str = "llmgateway", entity: str | None = None, op: Any = None) -> None:
+    def __init__(self, project: str = "llmgateway", entity: str | None = None, op: Any = None,
+                 content: bool = False, op_name: str = "llmgateway.call") -> None:
+        self.content = content
+        self.wants_text = content
         if op is None:
             import weave
 
             weave.init(f"{entity}/{project}" if entity else project,
                        settings={"implicitly_patch_integrations": False})
 
-            @weave.op(name="llmgateway.call")
+            @weave.op(name=op_name)
             def op(**fields: Any) -> dict[str, Any]:  # noqa: ARG001 - inputs are what Weave records
                 return {"status": fields["status"], "cost": fields["cost"]}
 
@@ -215,12 +224,14 @@ class WeaveTraceSink:
         if record.status == "succeeded" and not record.cache_hit:
             self.total += cost or 0.0
         self.op(
-            requested_model=record.requested_model, model=record.provider_model_id,
+            requested_model=record.requested_model, model=record.model,
+            provider_model_id=record.provider_model_id,
             litellm_model=record.litellm_model, route=record.route, provider=record.provider,
             status=record.status, cache_hit=record.cache_hit, attempt=record.attempt,
             latency_ms=record.latency_ms, input_tokens=record.input_tokens,
             output_tokens=record.output_tokens, cost=cost, total_cost=self.total,
             error_type=record.error_type, prompt_sha256=record.prompt_sha256, tags=record.tags,
+            **({"input": record._text[0], "output": record._text[1]} if self.content and record._text else {}),
         )
 
     def finish(self) -> None:

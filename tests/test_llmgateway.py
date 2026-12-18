@@ -437,6 +437,7 @@ def test_codex_sub_prefix_uses_chatgpt_oauth_without_api_key(monkeypatch):
     client = LLMClient(selector=selector, transport=LiteLLMTransport(env={}))
 
     quote = client.quote("sub/openai/gpt-5.3-codex")
+    assert client.quote("sub/chatgpt/gpt-5.3-codex") == quote
     assert quote[0].offer.litellm_model == "chatgpt/gpt-5.3-codex"
     assert quote[0].estimated_cost == 0
     result = client.complete("sub/openai/gpt-5.3-codex", [{"role": "user", "content": "hi"}])
@@ -449,7 +450,7 @@ def test_print_and_wandb_sinks(capsys):
     import io
     from llmgateway import PrintTraceSink, WandbTraceSink, TraceRecord
 
-    rec = TraceRecord(run_id="r", requested_model="m", route="direct", provider="p", provider_model_id="m",
+    rec = TraceRecord(run_id="r", requested_model="alias", route="direct", provider="p", provider_model_id="m",
                       litellm_model="p/m", status="succeeded", cache_hit=False, latency_ms=1.0,
                       input_tokens=10, output_tokens=5, priced_cost=0.0025)
     buf = io.StringIO()
@@ -464,6 +465,9 @@ def test_print_and_wandb_sinks(capsys):
     w = WandbTraceSink(run=run)
     w(rec)
     assert run.logged[0]["cost"] == 0.0025 and run.logged[0]["total_cost"] == 0.0025
+    for fields in (rec.to_dict(), run.logged[0]):
+        assert fields["model"] == fields["requested_model"] == "alias"
+        assert fields["provider_model_id"] == "m"
     assert "prompt" not in run.logged[0]
 
 
@@ -531,12 +535,14 @@ def test_weave_sink_logs_metadata_only():
     from llmgateway import TraceRecord, WeaveTraceSink
 
     seen = []
-    rec = TraceRecord(run_id="r", requested_model="m", route="direct", provider="p", provider_model_id="m",
+    rec = TraceRecord(run_id="r", requested_model="alias", route="direct", provider="p", provider_model_id="m",
                       litellm_model="p/m", status="succeeded", cache_hit=False, latency_ms=2.0,
                       input_tokens=3, output_tokens=4, priced_cost=0.002, prompt_sha256="abc", _text=([{"content": "SECRET"}], "ANS"))
     sink = WeaveTraceSink(op=lambda **kw: seen.append(kw))
     sink(rec)
     assert seen[0]["cost"] == 0.002 and seen[0]["prompt_sha256"] == "abc" and seen[0]["total_cost"] == 0.002
+    assert seen[0]["model"] == seen[0]["requested_model"] == "alias"
+    assert seen[0]["provider_model_id"] == "m"
     assert "SECRET" not in str(seen) and "ANS" not in str(seen)
 
 

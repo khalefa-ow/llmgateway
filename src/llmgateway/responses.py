@@ -7,7 +7,7 @@ import secrets
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from llmgateway.client import LLMClient, TransportResult
+from llmgateway.client import LLMClient, TransportResult, parse_subscription
 from llmgateway.selector import NoOfferError
 
 # Never forward arbitrary client kwargs to LiteLLM (credentials, base URL, etc.).
@@ -88,7 +88,7 @@ async def stream(client, kwargs):
         task.cancel()
 
 
-def create_app(client: LLMClient, models: list[str], key: str) -> FastAPI:
+def create_app(client: LLMClient, models: list[str] | None, key: str) -> FastAPI:
     if not key:
         raise ValueError("Missing gateway key")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -104,13 +104,15 @@ def create_app(client: LLMClient, models: list[str], key: str) -> FastAPI:
     def list_models():
         return {"object": "list", "data": [
             {"id": model, "object": "model", "created": 0, "owned_by": "llmgateway"}
-            for model in models
+            for model in models or []
         ]}
 
     @app.post("/v1/responses")
     async def respond(body: dict):
         model = body.get("model")
-        if model not in models:
+        if not isinstance(model, str) or not model.strip() or model != model.strip():
+            return error("Provide a non-empty model ID", 400)
+        if models is not None and model not in models:
             return error("Model not enabled", 404)
         if body.get("previous_response_id") or body.get("conversation") or body.get("store"):
             return error("Supply full input history and store=false", 400)
@@ -128,8 +130,31 @@ def create_app(client: LLMClient, models: list[str], key: str) -> FastAPI:
             return error("Expected input text or a list of items", 400)
         if not isinstance(body.get("stream", False), bool):
             return error("Expected boolean stream", 400)
+        trace = body.get("trace", {})
+        if not isinstance(trace, dict) or any(
+            not isinstance(k, str) or not isinstance(v, (str, int, float, bool))
+            for k, v in trace.items()
+        ):
+            return error("trace must be an object with scalar values", 400)
         options = {k: body[k] for k in FIELDS if body.get(k) is not None}
-        kwargs = dict(model=model, messages=messages, _responses=options)
+        try:
+            _, name = parse_subscription(model)
+        except ValueError:
+            return error("Invalid subscription model", 400)
+        # Catalog ranking groups aliases and dated snapshots. Only retry the requested ID.
+        target = name.partition("@")[0]
+        try:
+            ranked = await asyncio.to_thread(client.quote, model)
+        except NoOfferError:
+            return error("No eligible route", 400)
+        except Exception:
+            return error("Gateway request failed", 502)
+        offers = [r.offer for r in ranked if target in {
+            r.offer.model_id, r.offer.litellm_model, r.offer.model_id.rsplit("/", 1)[-1]
+        }]
+        if not offers:
+            return error("No eligible route for the requested model", 400)
+        kwargs = dict(model=model, messages=messages, offers=offers, tags={k: str(v) for k, v in trace.items()}, _responses=options)
         if options.get("stream"):
             return StreamingResponse(stream(client, kwargs), media_type="text/event-stream")
         try:

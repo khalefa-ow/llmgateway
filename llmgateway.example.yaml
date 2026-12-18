@@ -30,21 +30,23 @@ trace:                        # metadata-only traces (no prompts or responses un
   path: .llmgateway/traces.jsonl
   keep_in_memory: true
   run_id: null                # null = generate
-  print_cost: false           # true: cost per call to stderr; "content": also request and response text
-  wandb: false                # true, or {project: llmgateway, entity: null, run_name: null, dir: .llmgateway}; needs WANDB_API_KEY
+  print_cost: content           # true: cost per call to stderr; "content": also request and response text
+  wandb: true                # true, or {project: llmgateway, entity: null, run_name: null, dir: .llmgateway}; needs WANDB_API_KEY
                               # logs metadata only (cost, tokens, latency, model); never prompts or responses
-  weave: false                # true, or {project: llmgateway, entity: null}: W&B Weave "Traces" tab; metadata only
-
+  weave:
+    project: llmgateway # W&B Weave project name
+    entity: null
+    content: true
 catalog:                      # public price catalogs (OpenRouter, LiteLLM)
   cache_dir: null             # default ~/.cache/llmgateway or $LLMGATEWAY_CACHE_DIR
   ttl_hours: 24
   use_disk_cache: true
 
 subscription:                 # use a Claude subscription via a LiteLLM proxy (direct Anthropic routes)
-  enabled: false              # proxy needs v1.81.14+ and `anthropic/*` in its model_list
+  enabled: true              # proxy needs v1.81.14+ and `anthropic/*` in its model_list
   base_url: http://localhost:4000
   proxy_key_env: LITELLM_PROXY_API_KEY      # env var holding the LiteLLM virtual key
   oauth_token_env: CLAUDE_CODE_OAUTH_TOKEN  # env var holding the subscription OAuth token
 
 # Codex needs no YAML section: install llmgateway[codex], complete LiteLLM's one-time ChatGPT OAuth
-# login, then call sub/openai/<model>. `llmgateway proxy` also exposes gpt-* and codex-* mappings.
+# login, then call sub/chatgpt/<model> or sub/openai/<model>. `llmgateway proxy` also exposes gpt-* and codex-* mappings.
