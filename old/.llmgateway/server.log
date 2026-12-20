@@ -1,0 +1,265 @@
+INFO:     Started server process [87578]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:4001 (Press CTRL+C to quit)
+INFO:     127.0.0.1:49014 - "POST /v1/responses HTTP/1.1" 200 OK
+INFO:     127.0.0.1:49028 - "POST /v1/responses HTTP/1.1" 200 OK
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+INFO:     127.0.0.1:35378 - "POST /v1/responses HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35384 - "POST /v1/responses HTTP/1.1" 200 OK
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+INFO:     127.0.0.1:35394 - "POST /v1/responses HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35396 - "POST /v1/responses HTTP/1.1" 200 OK
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+INFO:     127.0.0.1:35398 - "POST /v1/responses HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35410 - "POST /v1/responses HTTP/1.1" 200 OK
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+INFO:     127.0.0.1:39248 - "POST /v1/responses HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39256 - "POST /v1/responses HTTP/1.1" 200 OK
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+INFO:     127.0.0.1:39264 - "POST /v1/responses HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39278 - "POST /v1/responses HTTP/1.1" 200 OK
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+INFO:     127.0.0.1:47722 - "POST /v1/responses HTTP/1.1" 200 OK
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+INFO:     127.0.0.1:47736 - "POST /v1/responses HTTP/1.1" 200 OK
+INFO:     127.0.0.1:47748 - "POST /v1/responses HTTP/1.1" 200 OK
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+INFO:     127.0.0.1:47758 - "POST /v1/responses HTTP/1.1" 200 OK
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+INFO:     127.0.0.1:47762 - "GET /v1/responses HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:33824 - "GET /v1/responses HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:35432 - "POST /v1/responses HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:38990 - "POST /v1/responses HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:44444 - "GET /v1/models HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:58650 - "GET /v1/models HTTP/1.1" 200 OK
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+INFO:     127.0.0.1:59202 - "POST /v1/responses HTTP/1.1" 502 Bad Gateway
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+
+[1;31mGive Feedback / Get Help: https://github.com/BerriAI/litellm/issues/new[0m
+LiteLLM.Info: If you need to debug this error, use `litellm.turn_on_debug()'.
+
+INFO:     127.0.0.1:46844 - "POST /v1/responses HTTP/1.1" 502 Bad Gateway
+INFO:     127.0.0.1:54260 - "POST /v1/responses HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:33444 - "POST /v1/responses HTTP/1.1" 404 Not Found
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [87578]
+INFO:     Started server process [143445]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:4001 (Press CTRL+C to quit)
+INFO:     127.0.0.1:39418 - "POST /v1/responses HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:43202 - "GET /v1/models HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:47512 - "POST /v1/responses HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [143445]
+usage: llmgateway [-h] {quote,proxy,serve} ...
+llmgateway: error: set LLMGATEWAY_API_KEY
+wandb: [wandb.login()] Loaded credentials for https://api.forge.coreweave.com from WANDB_API_KEY.
+wandb: Currently logged in as: khalefaow (khalefaow-none) to https://api.forge.coreweave.com. Use `wandb login --relogin` to force relogin
+wandb: WARNING Using a boolean value for 'reinit' is deprecated. Use 'return_previous' or 'finish_previous' instead.
+wandb: Tracking run with wandb version 0.31.3
+wandb: Run data is saved locally in .llmgateway/wandb/run-20261218_101642-zbbhauko
+wandb: Run `wandb offline` to turn off syncing.
+wandb: Syncing run daily-aardvark-20
+wandb: ⭐️ View project at https://forge.coreweave.com/wandb/khalefaow-none/llmgateway
+wandb: 🚀 View run at https://forge.coreweave.com/wandb/khalefaow-none/llmgateway/runs/zbbhauko
+[36m[1mweave[0m: Logged in as Weights & Biases user: khalefaow.
+[36m[1mweave[0m: View Weave data at https://wandb.ai/khalefaow-none/llmgateway/weave
+INFO:     Started server process [155742]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:4001 (Press CTRL+C to quit)
+── call 1 · requested sub/openai/gpt-6-luna -> called chatgpt/gpt-6-luna · direct:openai:gpt-6-luna · in 1638 / out 5 tokens · cost $0.000000 · total $0.000000 ────
+INFO:     127.0.0.1:33532 - "POST /v1/responses HTTP/1.1" 200 OK
+[36m[1mweave[0m: 🍩 https://wandb.ai/khalefaow-none/llmgateway/r/call/01a289ba-523e-7f82-9fac-43e5a4e891e3
+── call 2 · requested sub/openai/gpt-6-luna -> called chatgpt/gpt-6-luna · direct:openai:gpt-6-luna · in 1638 / out 5 tokens · cost $0.000000 · total $0.000000 ────
+INFO:     127.0.0.1:37566 - "POST /v1/responses HTTP/1.1" 200 OK
+[36m[1mweave[0m: 🍩 https://wandb.ai/khalefaow-none/llmgateway/r/call/01a289bb-6ed9-7163-8f9c-2f84f007d0f1
+── call 3 · requested sub/openai/gpt-6-luna -> called chatgpt/gpt-6-luna · direct:openai:gpt-6-luna · in 1638 / out 5 tokens · cost $0.000000 · total $0.000000 ────
+INFO:     127.0.0.1:40030 - "POST /v1/responses HTTP/1.1" 200 OK
+[36m[1mweave[0m: 🍩 https://wandb.ai/khalefaow-none/llmgateway/r/call/01a289bf-1514-75c6-a44a-080d716095dd
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [155742]
+wandb: [wandb.login()] Loaded credentials for https://api.forge.coreweave.com from WANDB_API_KEY.
+wandb: Currently logged in as: khalefaow (khalefaow-none) to https://api.forge.coreweave.com. Use `wandb login --relogin` to force relogin
+wandb: WARNING Using a boolean value for 'reinit' is deprecated. Use 'return_previous' or 'finish_previous' instead.
+wandb: Tracking run with wandb version 0.31.3
+wandb: Run data is saved locally in .llmgateway/wandb/run-20261218_103446-f9lse32y
+wandb: Run `wandb offline` to turn off syncing.
+wandb: Syncing run sandy-resonance-22
+wandb: ⭐️ View project at https://forge.coreweave.com/wandb/khalefaow-none/llmgateway
+wandb: 🚀 View run at https://forge.coreweave.com/wandb/khalefaow-none/llmgateway/runs/f9lse32y
+Traceback (most recent call last):
+  File "/home/mk/projects/llmgateway/.venv/bin/llmgateway", line 10, in <module>
+    sys.exit(main())
+             ~~~~^^
+  File "/home/mk/projects/llmgateway/src/llmgateway/cli.py", line 81, in main
+    client = build_client(args.config or {}, env_file=None)
+  File "/home/mk/projects/llmgateway/src/llmgateway/config.py", line 131, in build_client
+    _reject_unknown("trace.weave", weave_cfg, {"project", "entity"})
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/mk/projects/llmgateway/src/llmgateway/config.py", line 35, in _reject_unknown
+    raise ValueError(f"unknown keys in {section!r}: {unknown}")
+ValueError: unknown keys in 'trace.weave': ['content']
+[1;34mwandb[0m: 
+[1;34mwandb[0m: 🚀 View run [33msandy-resonance-22[0m at: [34mhttps://forge.coreweave.com/wandb/khalefaow-none/llmgateway/runs/f9lse32y[0m
+wandb: [wandb.login()] Loaded credentials for https://api.forge.coreweave.com from WANDB_API_KEY.
+wandb: Currently logged in as: khalefaow (khalefaow-none) to https://api.forge.coreweave.com. Use `wandb login --relogin` to force relogin
+wandb: WARNING Using a boolean value for 'reinit' is deprecated. Use 'return_previous' or 'finish_previous' instead.
+wandb: Tracking run with wandb version 0.31.3
+wandb: Run data is saved locally in .llmgateway/wandb/run-20261218_103524-3voiquvj
+wandb: Run `wandb offline` to turn off syncing.
+wandb: Syncing run pretty-fire-23
+wandb: ⭐️ View project at https://forge.coreweave.com/wandb/khalefaow-none/llmgateway
+wandb: 🚀 View run at https://forge.coreweave.com/wandb/khalefaow-none/llmgateway/runs/3voiquvj
+Traceback (most recent call last):
+  File "/home/mk/projects/llmgateway/.venv/bin/llmgateway", line 10, in <module>
+    sys.exit(main())
+             ~~~~^^
+  File "/home/mk/projects/llmgateway/src/llmgateway/cli.py", line 81, in main
+    client = build_client(args.config or {}, env_file=None)
+  File "/home/mk/projects/llmgateway/src/llmgateway/config.py", line 131, in build_client
+    _reject_unknown("trace.weave", weave_cfg, {"project", "entity"})
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/mk/projects/llmgateway/src/llmgateway/config.py", line 35, in _reject_unknown
+    raise ValueError(f"unknown keys in {section!r}: {unknown}")
+ValueError: unknown keys in 'trace.weave': ['content']
+[1;34mwandb[0m: 
+[1;34mwandb[0m: 🚀 View run [33mpretty-fire-23[0m at: [34mhttps://forge.coreweave.com/wandb/khalefaow-none/llmgateway/runs/3voiquvj[0m
