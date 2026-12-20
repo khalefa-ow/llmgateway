@@ -11,6 +11,7 @@ from llmgateway.client import LLMClient, TransportResult, parse_subscription
 from llmgateway.selector import NoOfferError
 
 # Never forward arbitrary client kwargs to LiteLLM (credentials, base URL, etc.).
+TRACE_HEADER = "x-trace-"  # header prefix for per-call trace tags; Starlette lowercases names
 FIELDS = {
     "instructions", "tools", "tool_choice", "parallel_tool_calls", "reasoning",
     "text", "max_output_tokens", "temperature", "top_p", "include", "stream",
@@ -108,7 +109,7 @@ def create_app(client: LLMClient, models: list[str] | None, key: str) -> FastAPI
         ]}
 
     @app.post("/v1/responses")
-    async def respond(body: dict):
+    async def respond(body: dict, request: Request):
         model = body.get("model")
         if not isinstance(model, str) or not model.strip() or model != model.strip():
             return error("Provide a non-empty model ID", 400)
@@ -136,6 +137,13 @@ def create_app(client: LLMClient, models: list[str] | None, key: str) -> FastAPI
             for k, v in trace.items()
         ):
             return error("trace must be an object with scalar values", 400)
+        # Clients that cannot add body fields (e.g. Codex) tag calls with "X-Trace-<key>: <value>"
+        # headers. Body values win over headers with the same key.
+        trace = {
+            **{k[len(TRACE_HEADER):]: v for k, v in request.headers.items()
+               if k.startswith(TRACE_HEADER) and len(k) > len(TRACE_HEADER)},
+            **trace,
+        }
         options = {k: body[k] for k in FIELDS if body.get(k) is not None}
         try:
             _, name = parse_subscription(model)

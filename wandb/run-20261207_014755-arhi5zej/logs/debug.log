@@ -1,0 +1,23 @@
+2026-12-07 01:47:55,671 INFO    MainThread:1130913 [wandb_setup.py:_flush():81] Current SDK version is 0.31.3
+2026-12-07 01:47:55,671 INFO    MainThread:1130913 [wandb_setup.py:_flush():81] Configure stats pid to 1130913
+2026-12-07 01:47:55,672 INFO    MainThread:1130913 [wandb_setup.py:_flush():81] Loading settings from environment variables
+2026-12-07 01:47:55,672 INFO    MainThread:1130913 [wandb_init.py:setup_run_log_directory():744] Logging user logs to /home/mk/projects/llmgateway/wandb/run-20261207_014755-arhi5zej/logs/debug.log
+2026-12-07 01:47:55,672 INFO    MainThread:1130913 [wandb_init.py:setup_run_log_directory():745] Logging internal logs to /home/mk/projects/llmgateway/wandb/run-20261207_014755-arhi5zej/logs/debug-internal.log
+2026-12-07 01:47:55,672 INFO    MainThread:1130913 [wandb_init.py:init():788] calling init triggers
+2026-12-07 01:47:55,672 INFO    MainThread:1130913 [wandb_init.py:init():793] wandb.init called with sweep_config: {}
+config: {'_wandb': {}}
+2026-12-07 01:47:55,672 INFO    MainThread:1130913 [wandb_init.py:init():836] starting backend
+2026-12-07 01:47:55,672 INFO    MainThread:1130913 [wandb_init.py:init():851] sending inform_init request
+2026-12-07 01:47:55,691 INFO    MainThread:1130913 [wandb_init.py:init():856] backend started and connected
+2026-12-07 01:47:55,692 INFO    MainThread:1130913 [wandb_init.py:init():926] updated telemetry
+2026-12-07 01:47:55,707 INFO    MainThread:1130913 [wandb_init.py:init():944] communicating run to backend with 90.0 second timeout
+2026-12-07 01:47:56,151 INFO    MainThread:1130913 [wandb_run.py:_console_start():2531] atexit reg
+2026-12-07 01:47:56,152 INFO    MainThread:1130913 [wandb_run.py:_redirect():2381] redirect: wrap_raw
+2026-12-07 01:47:56,152 INFO    MainThread:1130913 [wandb_run.py:_redirect():2450] Wrapping output streams.
+2026-12-07 01:47:56,152 INFO    MainThread:1130913 [wandb_run.py:_redirect():2473] Redirects installed.
+2026-12-07 01:47:56,154 INFO    MainThread:1130913 [wandb_init.py:init():1011] run started, returning control to user process
+2026-12-07 01:48:10,559 INFO    MainThread:1130913 [wandb_run.py:_finish():2303] finishing run khalefaow-none/llmgateway/arhi5zej
+2026-12-07 01:48:10,562 INFO    MainThread:1130913 [wandb_run.py:_atexit_cleanup():2498] got exitcode: 0
+2026-12-07 01:48:10,563 INFO    MainThread:1130913 [wandb_run.py:_restore():2480] restore
+2026-12-07 01:48:10,564 INFO    MainThread:1130913 [wandb_run.py:_restore():2486] restore done
+2026-12-07 01:48:11,186 INFO    MainThread:1130913 [wandb_run.py:_footer_sync_info():3959] logging synced files

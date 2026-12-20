@@ -200,12 +200,17 @@ class WeaveTraceSink:
     Metadata only (model, route, tokens, cost, latency, prompt hash); never prompt/response text.
     Weave's autopatching of provider SDKs is turned off here because it would record full prompts
     and responses. Needs ``WANDB_API_KEY`` (or ``wandb login``).
+
+    Per-call tags become Weave call attributes (filterable in the Traces tab). If a call has the tag
+    named by ``name_tag`` (default ``name``), the call is displayed under that name instead of
+    ``op_name``.
     """
 
     def __init__(self, project: str = "llmgateway", entity: str | None = None, op: Any = None,
-                 content: bool = False, op_name: str = "llmgateway.call") -> None:
+                 content: bool = False, op_name: str = "llmgateway.call", name_tag: str = "name") -> None:
         self.content = content
         self.wants_text = content
+        self.name_tag = name_tag
         if op is None:
             import weave
 
@@ -223,7 +228,11 @@ class WeaveTraceSink:
         cost = record.reported_cost if record.reported_cost is not None else record.priced_cost
         if record.status == "succeeded" and not record.cache_hit:
             self.total += cost or 0.0
+        weave_kwargs: dict[str, Any] = {"attributes": dict(record.tags)}
+        if record.tags.get(self.name_tag):
+            weave_kwargs["display_name"] = record.tags[self.name_tag]
         self.op(
+            __weave=weave_kwargs,
             requested_model=record.requested_model, model=record.model,
             provider_model_id=record.provider_model_id,
             litellm_model=record.litellm_model, route=record.route, provider=record.provider,

@@ -1,0 +1,34 @@
+{
+  "os":  "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+  "python":  "CPython 3.14.2",
+  "startedAt":  "2026-12-07T06:47:55.666301Z",
+  "args":  [
+    "--real"
+  ],
+  "program":  "/home/mk/projects/llmgateway/examples/tracing.py",
+  "codePath":  "examples/tracing.py",
+  "codePathLocal":  "examples/tracing.py",
+  "git":  {
+    "remote":  "https://github.com/khalefa-ow/llmgateway.git",
+    "commit":  "26a2849ada081e5fc96a5aa595b07b033bea92fd"
+  },
+  "email":  "khalefaow@gmail.com",
+  "root":  "/home/mk/projects/llmgateway",
+  "host":  "basio",
+  "executable":  "/home/mk/projects/llmgateway/.venv/bin/python",
+  "cpu_count":  4,
+  "cpu_count_logical":  8,
+  "disk":  {
+    "/":  {
+      "total":  "1081101176832",
+      "used":  "106167115776"
+    }
+  },
+  "memory":  {
+    "total":  "8186920960"
+  },
+  "cpu":  {
+    "model":  "11th Gen Intel(R) Core(TM) i5-1145G7 @ 2.60GHz"
+  },
+  "writerId":  "01a24f42-5027-72d1-9b91-8e8932b2154c"
+}

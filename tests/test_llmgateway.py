@@ -544,6 +544,21 @@ def test_weave_sink_logs_metadata_only():
     assert seen[0]["model"] == seen[0]["requested_model"] == "alias"
     assert seen[0]["provider_model_id"] == "m"
     assert "SECRET" not in str(seen) and "ANS" not in str(seen)
+    assert seen[0]["__weave"] == {"attributes": {}}   # untagged: keeps the default op name
+
+
+def test_weave_sink_names_and_tags_each_call():
+    from llmgateway import TraceRecord, WeaveTraceSink
+
+    seen = []
+    rec = TraceRecord(run_id="r", requested_model="m", route="direct", provider="p", provider_model_id="m",
+                      litellm_model="p/m", status="succeeded", cache_hit=False, latency_ms=1.0,
+                      input_tokens=1, output_tokens=1, priced_cost=0.0, prompt_sha256="h",
+                      tags={"name": "summarize", "user": "u1"})
+    WeaveTraceSink(op=lambda **kw: seen.append(kw))(rec)
+    assert seen[0]["__weave"] == {"display_name": "summarize", "attributes": {"name": "summarize", "user": "u1"}}
+    WeaveTraceSink(op=lambda **kw: seen.append(kw), name_tag="user")(rec)
+    assert seen[1]["__weave"]["display_name"] == "u1"
 
 
 def test_trace_enabled_switch(tmp_path):

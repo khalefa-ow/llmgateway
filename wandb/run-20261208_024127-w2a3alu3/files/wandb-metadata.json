@@ -1,0 +1,31 @@
+{
+  "os":  "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+  "python":  "CPython 3.14.2",
+  "startedAt":  "2026-12-08T07:41:27.840672Z",
+  "program":  "/home/mk/projects/llmgateway/examples/a.py",
+  "codePath":  "examples/a.py",
+  "codePathLocal":  "examples/a.py",
+  "git":  {
+    "remote":  "https://github.com/khalefa-ow/llmgateway.git",
+    "commit":  "63efb7d4d7266fdb3e9cf48d36db9631cf084ee0"
+  },
+  "email":  "khalefaow@gmail.com",
+  "root":  "/home/mk/projects/llmgateway",
+  "host":  "basio",
+  "executable":  "/home/mk/projects/llmgateway/.venv/bin/python",
+  "cpu_count":  4,
+  "cpu_count_logical":  8,
+  "disk":  {
+    "/":  {
+      "total":  "1081101176832",
+      "used":  "106326908928"
+    }
+  },
+  "memory":  {
+    "total":  "8186920960"
+  },
+  "cpu":  {
+    "model":  "11th Gen Intel(R) Core(TM) i5-1145G7 @ 2.60GHz"
+  },
+  "writerId":  "01a25499-afb3-759c-97a8-468ff1f28c67"
+}

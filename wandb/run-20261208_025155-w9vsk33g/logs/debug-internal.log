@@ -1,0 +1,18 @@
+{"time":"2026-12-08T02:51:55.541594331-05:00","level":"INFO","msg":"wandb-core"}
+{"time":"2026-12-08T02:51:55.541865194-05:00","level":"INFO","msg":"stream: starting","core version":"0.31.3"}
+{"time":"2026-12-08T02:51:55.543752384-05:00","level":"INFO","msg":"stream: created new stream","id":"w9vsk33g"}
+{"time":"2026-12-08T02:51:55.543907672-05:00","level":"INFO","msg":"handler: started"}
+{"time":"2026-12-08T02:51:55.544720859-05:00","level":"INFO","msg":"stream: started"}
+{"time":"2026-12-08T02:51:55.545070885-05:00","level":"INFO","msg":"writer: started","stream_id":"w9vsk33g"}
+{"time":"2026-12-08T02:51:55.545502836-05:00","level":"INFO","msg":"sender: started"}
+{"time":"2026-12-08T02:51:55.861844784-05:00","level":"INFO","msg":"filestream: sending request","total_files":1,"events_offset":0,"events_lines":1}
+{"time":"2026-12-08T02:51:56.026159143-05:00","level":"INFO","msg":"filestream: request sent","status":"200 OK"}
+{"time":"2026-12-08T02:52:10.862614279-05:00","level":"INFO","msg":"filestream: sending request","total_files":2,"events_offset":1,"events_lines":1,"console_offset":0,"console_lines":2,"uploaded_len":2}
+{"time":"2026-12-08T02:52:10.976028162-05:00","level":"INFO","msg":"filestream: request sent","status":"200 OK"}
+{"time":"2026-12-08T02:52:19.124910174-05:00","level":"INFO","msg":"fileTransfer: Close: file transfer manager closed"}
+{"time":"2026-12-08T02:52:19.125477524-05:00","level":"INFO","msg":"filestream: sending request","total_files":3,"history_offset":0,"history_lines":1,"console_offset":2,"console_lines":5,"uploaded_len":3,"complete":true,"exit_code":0}
+{"time":"2026-12-08T02:52:19.264516856-05:00","level":"INFO","msg":"filestream: request sent","status":"200 OK"}
+{"time":"2026-12-08T02:52:19.265021649-05:00","level":"INFO","msg":"stream: finishing up"}
+{"time":"2026-12-08T02:52:19.265065421-05:00","level":"INFO","msg":"handler: closed"}
+{"time":"2026-12-08T02:52:19.265108872-05:00","level":"INFO","msg":"sender: closed"}
+{"time":"2026-12-08T02:52:19.265114054-05:00","level":"INFO","msg":"stream: all finished"}

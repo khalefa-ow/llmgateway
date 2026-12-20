@@ -1,0 +1,44 @@
+_wandb:
+    value:
+        cli_version: 0.31.3
+        e:
+            01a24efb-e717-7afd-b714-69183c7a2402:
+                args:
+                    - --live
+                codePath: examples/try_all.py
+                codePathLocal: examples/try_all.py
+                cpu:
+                    model: 11th Gen Intel(R) Core(TM) i5-1145G7 @ 2.60GHz
+                cpu_count: 4
+                cpu_count_logical: 8
+                disk:
+                    /:
+                        total: "1081101176832"
+                        used: "106112303104"
+                email: khalefaow@gmail.com
+                executable: /home/mk/projects/llmgateway/.venv/bin/python
+                git:
+                    commit: bec50db9ce63be7e752cdc095f907897bd3e1519
+                    remote: https://github.com/khalefa-ow/llmgateway.git
+                host: basio
+                memory:
+                    total: "8186920960"
+                os: Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.35
+                program: /home/mk/projects/llmgateway/examples/try_all.py
+                python: CPython 3.14.2
+                root: /home/mk/projects/llmgateway
+                startedAt: "2026-12-07T05:31:01.246149Z"
+                writerId: 01a24efb-e717-7afd-b714-69183c7a2402
+        m: []
+        python_version: 3.14.2
+        t:
+            "2":
+                - 95
+            "3":
+                - 2
+            "4": 3.14.2
+            "5": 0.31.3
+            "10":
+                - 20
+            "12": 0.31.3
+            "13": linux-x86_64

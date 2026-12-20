@@ -68,6 +68,15 @@ def test_subscription_and_tool_output(gateway, provider):
     assert records[1].model == "gpt-test" and not records[1].cache_hit
 
 
+def test_trace_tags_from_headers_and_body(gateway):
+    http, fake, records = gateway
+    fake.responses = lambda **kw: Payload(id="r", output=[])
+    headers = {"X-Trace-Name": "codex", "X-Trace-Task": "header", "X-Trace-": "ignored"}
+    body = {"model": "gpt-test", "input": "hi", "trace": {"task": "body", "n": 1}}
+    assert http.post("/v1/responses", json=body, headers=headers).status_code == 200
+    assert records[0].tags == {"name": "codex", "task": "body", "n": "1"}
+
+
 def test_stream_fallback_tools_cache_usage(gateway):
     http, fake, records = gateway
     calls = []

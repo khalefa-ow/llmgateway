@@ -128,7 +128,7 @@ def build_client(
     weave_cfg = trace_cfg.get("weave") if enabled else None
     if weave_cfg:
         weave_cfg = {} if weave_cfg is True else dict(weave_cfg)
-        _reject_unknown("trace.weave", weave_cfg, {"project", "entity", "content", "op_name"})
+        _reject_unknown("trace.weave", weave_cfg, {"project", "entity", "content", "op_name", "name_tag"})
         sinks.append(WeaveTraceSink(**weave_cfg))
     tracer = Tracer(
         *sinks,

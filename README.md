@@ -93,6 +93,18 @@ prompts can be sensitive). In YAML: `print_cost: content`.
 W&B; set `WANDB_API_KEY`, or `WANDB_MODE=offline`. In YAML: `trace: {print_cost: true, wandb: true}`.
 Run files are written to `.llmgateway/wandb` by default; override with `WandbTraceSink(dir=...)`, YAML `wandb: {dir: ...}`, or `WANDB_DIR`.
 
+**Tag and name each call.** Per-call tags go in every trace. In Weave they are call attributes you can filter
+on, and the `name` tag replaces the default call name `llmgateway.call`:
+
+```python
+client.complete("gpt-4o-mini", messages, tags={"name": "summarize", "user": "u1"})
+```
+
+Through `llmgateway serve`, send the tags as a `"trace": {...}` object in the request body, or as
+`X-Trace-<key>: <value>` headers for clients that cannot add body fields (such as Codex).
+If both set the same key, the body value is used. To name calls from a different tag, set
+`trace: {weave: {name_tag: task}}`.
+
 ## TODO
 
 - [ ] **Try the Claude subscription proxy end to end:** `export LITELLM_MASTER_KEY=...`,
@@ -218,7 +230,7 @@ uv sync --extra server --extra codex --extra proxy
 ### Codex CLI
 
 **1. Sign in and start the server.** For a ChatGPT subscription, use a model in the catalog that your plan supports.
-The following example uses `gpt-5`. Run the login command once on the server.
+The following example uses `gpt-6-luna` (`gpt-5` is no longer served and fails with `NotFoundError`). Run the login command once on the server.
 
 ```bash
 
@@ -235,13 +247,16 @@ you added for this profile from the main Codex config before using the file.
 
 ```toml
 model_provider = "llmgateway"
-model = "sub/openai/gpt-5"
+model = "sub/openai/gpt-6-luna"
 
 [model_providers.llmgateway]
 name = "Local gateway"
 base_url = "http://127.0.0.1:4001/v1"
 env_key = "LLMGATEWAY_API_KEY"
 wire_api = "responses"
+# Optional trace tags: each "X-Trace-<key>" header becomes tag <key>.
+# X-Trace-Name sets the call's name in Weave (default: llmgateway.call).
+http_headers = { "X-Trace-Name" = "codex" }
 ```
 
 **3. Verify authentication and launch Codex.** Wait for startup, then run these

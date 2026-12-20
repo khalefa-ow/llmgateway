@@ -1,0 +1,18 @@
+{"time":"2026-12-08T01:55:41.427439184-05:00","level":"INFO","msg":"wandb-core"}
+{"time":"2026-12-08T01:55:41.42803331-05:00","level":"INFO","msg":"stream: starting","core version":"0.31.3"}
+{"time":"2026-12-08T01:55:41.428718504-05:00","level":"INFO","msg":"stream: created new stream","id":"io4akrsu"}
+{"time":"2026-12-08T01:55:41.428774575-05:00","level":"INFO","msg":"handler: started"}
+{"time":"2026-12-08T01:55:41.428880401-05:00","level":"INFO","msg":"stream: started"}
+{"time":"2026-12-08T01:55:41.429005348-05:00","level":"INFO","msg":"writer: started","stream_id":"io4akrsu"}
+{"time":"2026-12-08T01:55:41.429100083-05:00","level":"INFO","msg":"sender: started"}
+{"time":"2026-12-08T01:55:41.832760201-05:00","level":"INFO","msg":"filestream: sending request","total_files":1,"events_offset":0,"events_lines":1}
+{"time":"2026-12-08T01:55:42.027256889-05:00","level":"INFO","msg":"filestream: request sent","status":"200 OK"}
+{"time":"2026-12-08T01:55:56.83320657-05:00","level":"INFO","msg":"filestream: sending request","total_files":1,"console_offset":0,"console_lines":2,"uploaded_len":2}
+{"time":"2026-12-08T01:55:56.956310694-05:00","level":"INFO","msg":"filestream: request sent","status":"200 OK"}
+{"time":"2026-12-08T01:56:01.59684319-05:00","level":"INFO","msg":"fileTransfer: Close: file transfer manager closed"}
+{"time":"2026-12-08T01:56:01.597462142-05:00","level":"INFO","msg":"filestream: sending request","total_files":4,"history_offset":0,"history_lines":2,"events_offset":1,"events_lines":1,"console_offset":2,"console_lines":111,"uploaded_len":3,"complete":true,"exit_code":1}
+{"time":"2026-12-08T01:56:01.747789447-05:00","level":"INFO","msg":"filestream: request sent","status":"200 OK"}
+{"time":"2026-12-08T01:56:01.748095625-05:00","level":"INFO","msg":"stream: finishing up"}
+{"time":"2026-12-08T01:56:01.748109377-05:00","level":"INFO","msg":"handler: closed"}
+{"time":"2026-12-08T01:56:01.748141153-05:00","level":"INFO","msg":"sender: closed"}
+{"time":"2026-12-08T01:56:01.748145177-05:00","level":"INFO","msg":"stream: all finished"}

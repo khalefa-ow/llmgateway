@@ -1,0 +1,9 @@
+[36m[1mweave[0m: Logged in as Weights & Biases user: khalefaow.
+[36m[1mweave[0m: View Weave data at https://wandb.ai/khalefaow-none/llmgateway/weave
+02:50:38 - LiteLLM:WARNING: litellm_logging.py:2879 - Billable request priced at $0 and logged as such (model_group=anthropic/claude-haiku-5-5 model=anthropic/claude-haiku-5-5 provider=anthropic prompt_tokens=35 completion_tokens=69): pricing entry 'claude-haiku-5-5' declares non-zero rates for this usage, but the cost calculator returned $0. Counted in litellm_zero_cost_requests_total{reason="pricing_not_applied"}
+── call 1 · requested sub/anthropic/claude-haiku-5-5 -> called anthropic/claude-haiku-5-5 · direct:anthropic:claude-haiku-5-5 · in 35 / out 69 tokens · cost $0.000000 · total $0.000000 ────
+Hello! I'm Claude Code, Anthropic's command-line tool for working with code. I can help you read, write, and debug code, run commands, and work through projects in your terminal.
+
+What would you like to work on today?
+[36m[1mweave[0m: 🍩 https://wandb.ai/khalefaow-none/llmgateway/r/call/01a254a2-166a-7af1-8ddd-61244e53f146
+shutdown can only be called once
