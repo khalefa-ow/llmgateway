@@ -158,6 +158,9 @@ subscription does not offer (for example a GPT model on `sub/anthropic`) simply 
 ```bash
 # HTML of the latest calls from W&B Weave: request, response, cost, tokens, latency
 uv run llmgateway traces --limit 20 -o traces.html          # --project NAME to pick another project
+uv run llmgateway traces --port 4002 -o traces.html        # project of the gateway on that port (or --url http://host:port)
+uv run llmgateway traces -q "kv cache" --model luna --since 2h --status succeeded -o hits.html   # query: words, model, status, time, --min-cost
+# Windows: prefer -o over `>` (PowerShell re-encodes redirected output); `serve --host 0.0.0.0` to reach a WSL gateway
 
 # send NEW traces to another W&B/Weave project, no gateway restart (a separator for your work)
 uv run llmgateway project "compiling LLM"                   # shared file; the gateway picks it up on the next call
@@ -371,3 +374,15 @@ same key. Rerunning a key generation command changes the client key.
 After exiting Claude Code, use `jobs` to find the proxy job, bring it to the
 foreground with `fg %1` (replace `1` with its job number), and press Ctrl+C.
 Run `unset LITELLM_PROXY_API_KEY` to clear the shell variable.
+
+## Run as a background service
+
+```bash
+uv run llmgateway service install --port 4001     # Linux: systemd user unit, enabled + started
+uv run llmgateway service status | stop | start | uninstall
+uv run llmgateway service print                    # show the unit/task without installing
+```
+
+On Windows the same command registers a Task Scheduler task (starts at logon, restarts on failure) that runs
+`serve` from the directory you installed from. Put `LLMGATEWAY_API_KEY` and provider keys in `.env` there.
+On Linux, `loginctl enable-linger $USER` keeps it running without a login session.

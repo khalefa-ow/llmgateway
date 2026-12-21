@@ -28,8 +28,49 @@ REQUEST_OP = "llmgateway.request"
 ATTEMPT_OP = "llmgateway.call"
 
 
-def fetch_calls(project: str, entity: str | None = None, limit: int = 20) -> list[dict]:
-    """Newest-first requests (one trace each) with their ``attempts``; also lists pre-trace flat calls."""
+def parse_since(text: str):
+    """``30m`` / ``2h`` / ``7d`` ago, or an ISO date/time, as an aware UTC datetime."""
+
+    from datetime import datetime, timedelta, timezone
+
+    units = {"m": "minutes", "h": "hours", "d": "days"}
+    if text[-1:] in units and text[:-1].isdigit():
+        return datetime.now(timezone.utc) - timedelta(**{units[text[-1]]: int(text[:-1])})
+    when = datetime.fromisoformat(text)
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def matcher(search: str | None = None, model: str | None = None, status: str | None = None,
+            since: str | None = None, min_cost: float | None = None):
+    """Predicate over a request row; ``None`` when no filter is set. Search is a case-insensitive
+    substring of the request, response, model and name (all terms must appear)."""
+
+    if not any(v is not None for v in (search, model, status, since, min_cost)):
+        return None
+    cutoff = parse_since(since).isoformat() if since else None
+    terms = (search or "").lower().split()
+
+    def keep(row: dict) -> bool:
+        if model and model.lower() not in str(row.get("requested_model") or "").lower():
+            return False
+        if status and str(row.get("status") or "").lower() != status.lower():
+            return False
+        if min_cost is not None and float(row.get("cost") or 0.0) < min_cost:
+            return False
+        if cutoff and str(row.get("started_at") or "").replace(" ", "T") < cutoff[:19]:
+            return False
+        if terms:
+            hay = " ".join(_pretty(row.get(k, "")) for k in ("input", "output", "requested_model", "name")).lower()
+            return all(t in hay for t in terms)
+        return True
+
+    return keep
+
+
+def fetch_calls(project: str, entity: str | None = None, limit: int = 20, keep=None, scan: int = 3000) -> list[dict]:
+    """Newest-first requests (one trace each) with their ``attempts``; also lists pre-trace flat calls.
+
+    ``keep`` filters requests; ``scan`` is how many recent calls to look through when it is set."""
 
     import weave
 
@@ -38,17 +79,18 @@ def fetch_calls(project: str, entity: str | None = None, limit: int = 20) -> lis
     requests, attempts, legacy = [], {}, []
     # Weave stores op names as full references, so filter by name here. Scan a window big enough
     # that the newest requests aren't pushed out by the child spans that share it.
-    window = client.get_calls(sort_by=[{"field": "started_at", "direction": "desc"}], limit=max(200, limit * 60))
+    window = client.get_calls(sort_by=[{"field": "started_at", "direction": "desc"}], limit=scan if keep else max(200, limit * 60))
     for call in window:
         op = str(call.op_name)
         if REQUEST_OP in op:
-            if len(requests) < limit:
-                requests.append(_row(call))
+            row = _row(call)
+            if len(requests) < limit and (keep is None or keep(row)):
+                requests.append(row)
         elif ATTEMPT_OP in op:
             row = _row(call)
             if row["parent"]:
                 attempts.setdefault(row["parent"], []).append(row)
-            elif len(legacy) < limit:  # logged before traces existed: a lone span with everything in it
+            elif len(legacy) < limit and (keep is None or keep(row)):  # logged before traces existed: a lone span with everything in it
                 legacy.append({**row, "legacy": True})
     requests += legacy[: max(0, limit - len(requests))]
     requests.sort(key=lambda r: r["started_at"], reverse=True)

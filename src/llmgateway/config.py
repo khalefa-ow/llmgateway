@@ -26,7 +26,9 @@ _POLICY_KEYS = {
 _FROZENSET_KEYS = {"excluded_quantizations", "allowed_variants", "excluded_providers"}
 # One user-level file, so `llmgateway project` works from any directory and every gateway shares it.
 # Override with LLMGATEWAY_PROJECT_FILE or `trace.project_file`.
-DEFAULT_PROJECT_FILE = os.environ.get("LLMGATEWAY_PROJECT_FILE") or "~/.config/llmgateway/project.json"
+DEFAULT_PROJECT_FILE = os.environ.get("LLMGATEWAY_PROJECT_FILE") or (
+    str(Path(os.environ["APPDATA"]) / "llmgateway" / "project.json") if os.name == "nt" and os.environ.get("APPDATA")
+    else "~/.config/llmgateway/project.json")
 DEFAULT_LOCAL_PROJECT_FILE = ".llmgateway/project.json"  # relative to the gateway's working directory
 
 

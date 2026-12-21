@@ -33,7 +33,38 @@ def load_env_file(path: str | Path) -> int:
     return loaded
 
 
+def _utf8_stdio() -> None:
+    """Windows pipes/redirects default to the ANSI code page (cp1252), which can't encode prompts or "…"."""
+
+    for stream in (sys.stdout, sys.stderr):
+        if (getattr(stream, "encoding", "") or "").lower().replace("-", "") != "utf8" and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
+def gateway_url(url: str | None, port: int | None) -> str | None:
+    """Base URL of a running gateway: --url as given, or --port on this machine."""
+
+    if url:
+        return url.rstrip("/")
+    return f"http://127.0.0.1:{port}" if port else None
+
+
+def gateway_request(base: str, path: str, body: dict | None = None) -> dict:
+    """Call a running gateway's admin API with $LLMGATEWAY_API_KEY."""
+
+    import urllib.request
+
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(
+        base + path, data=data, method="PUT" if data else "GET",
+        headers={"Authorization": f"Bearer {os.getenv('LLMGATEWAY_API_KEY', '')}",
+                 "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
 def main(argv: list[str] | None = None) -> int:
+    _utf8_stdio()
     parser = argparse.ArgumentParser(prog="llmgateway")
     sub = parser.add_subparsers(dest="command", required=True)
     quote = sub.add_parser("quote", help="rank routes for a model by estimated cost")
@@ -62,9 +93,16 @@ def main(argv: list[str] | None = None) -> int:
     proxy.add_argument("--env-file", default=".env", help="loaded if present; never overrides the environment")
     serve = sub.add_parser("serve", help="serve the Responses API on localhost")
     serve.add_argument("--model", action="append", help="optionally restrict requested model IDs (repeatable)")
+    serve.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to reach it from Windows/other machines")
     serve.add_argument("--port", type=int, default=4001)
     serve.add_argument("--config")
     serve.add_argument("--env-file", default=".env")
+    service = sub.add_parser("service", help="run `serve` in the background: systemd (Linux) or Task Scheduler (Windows)")
+    service.add_argument("action", choices=["install", "uninstall", "start", "stop", "status", "print"])
+    service.add_argument("--port", type=int, default=4001)
+    service.add_argument("--host", default="127.0.0.1")
+    service.add_argument("--config", default="llmgateway.yaml")
+    service.add_argument("--env-file", default=".env", help="holds LLMGATEWAY_API_KEY and provider keys")
     trace_last = sub.add_parser("trace-last", help="show the most recent traced run")
     trace_last.add_argument("--config", default="llmgateway.example.yaml")
     trace_last.add_argument("--json", action="store_true")
@@ -80,15 +118,37 @@ def main(argv: list[str] | None = None) -> int:
     project.add_argument("--config", default="llmgateway.example.yaml")
     project.add_argument("--url", help="instead of the shared file, call a running gateway, e.g. http://127.0.0.1:4001 "
                                        "(uses LLMGATEWAY_API_KEY)")
+    project.add_argument("--port", type=int, help="shortcut for --url http://127.0.0.1:PORT")
     project.add_argument("--env-file", default=".env")
     traces = sub.add_parser("traces", help="render calls stored in W&B Weave as HTML (request, response, cost)")
     traces.add_argument("--project", help="default: the active project, else the config's weave project")
+    traces.add_argument("--url", help="ask the gateway running here which project it traces to, "
+                                      "e.g. http://127.0.0.1:4002 (needs LLMGATEWAY_API_KEY)")
+    traces.add_argument("--port", type=int, help="shortcut for --url http://127.0.0.1:PORT")
     traces.add_argument("--entity")
     traces.add_argument("--limit", type=int, default=20)
+    traces.add_argument("--search", "-q", help="only requests whose prompt/response/model contains these words")
+    traces.add_argument("--model", help="only requests whose model name contains this")
+    traces.add_argument("--status", help="only this status, e.g. succeeded or failed")
+    traces.add_argument("--since", help="only newer than 30m / 2h / 7d, or an ISO date")
+    traces.add_argument("--min-cost", type=float, help="only requests costing at least this many dollars")
+    traces.add_argument("--scan", type=int, default=3000, help="recent calls to search through when filtering")
     traces.add_argument("--output", "-o", help="write HTML here instead of stdout")
     traces.add_argument("--config", default="llmgateway.example.yaml")
     traces.add_argument("--env-file", default=".env")
     args = parser.parse_args(argv)
+    if args.command == "service":
+        from llmgateway import service as svc
+
+        cmd = svc.serve_command(args.port, args.host, args.config, args.env_file)
+        if args.action == "print":
+            print(svc.windows_task_xml(cmd, Path.cwd()) if os.name == "nt" else svc.systemd_unit(cmd, Path.cwd()))
+            return 0
+        if args.action == "install" and not (os.getenv("LLMGATEWAY_API_KEY") or Path(args.env_file).is_file()):
+            print(f"error: put LLMGATEWAY_API_KEY in {args.env_file} first (the service reads it from there)",
+                  file=sys.stderr)
+            return 2
+        return svc.manage(args.action, cmd, Path.cwd())
     load_env_file(args.env_file)
 
     if args.command in {"project", "traces"}:
@@ -112,17 +172,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "project":
             from llmgateway.tracing import normalize_project
 
-            if args.url:
-                import urllib.request
-
-                data = None if args.name is None and not args.reset else json.dumps(
-                    {"project": None if args.reset else args.name, "scope": args.scope}).encode()
-                req = urllib.request.Request(
-                    args.url.rstrip("/") + "/v1/admin/project", data=data, method="PUT" if data else "GET",
-                    headers={"Authorization": f"Bearer {os.getenv('LLMGATEWAY_API_KEY', '')}",
-                             "Content-Type": "application/json"})
-                with urllib.request.urlopen(req, timeout=60) as resp:
-                    print(resp.read().decode())
+            base = gateway_url(args.url, args.port)
+            if base:
+                body = None if args.name is None and not args.reset else {
+                    "project": None if args.reset else args.name, "scope": args.scope}
+                print(json.dumps(gateway_request(base, "/v1/admin/project", body)))
                 return 0
             target = files[args.scope]
             if args.reset:
@@ -142,8 +196,27 @@ def main(argv: list[str] | None = None) -> int:
 
         from llmgateway.traceview import fetch_calls, render
 
-        name = args.project or active_project() or weave_cfg.get("project", "llmgateway")
-        page = render(name, fetch_calls(name, args.entity or weave_cfg.get("entity"), args.limit))
+        name = args.project
+        base = gateway_url(args.url, args.port)
+        if not name and base:
+            try:
+                name = gateway_request(base, "/v1/admin/project").get("project")
+            except OSError as exc:
+                print(f"error: could not reach the gateway at {base}: {exc}", file=sys.stderr)
+                return 1
+            print(f"project from {base}: {name}", file=sys.stderr)
+        name = name or active_project() or weave_cfg.get("project", "llmgateway")
+        from llmgateway.traceview import matcher
+
+        try:
+            keep = matcher(args.search, args.model, args.status, args.since, args.min_cost)
+        except ValueError as exc:
+            print(f"error: bad --since: {exc}", file=sys.stderr)
+            return 2
+        rows = fetch_calls(name, args.entity or weave_cfg.get("entity"), args.limit, keep, args.scan)
+        if keep:
+            print(f"{len(rows)} matching request(s)", file=sys.stderr)
+        page = render(name, rows)
         if args.output:
             Path(args.output).write_text(page, encoding="utf-8")
             print(f"wrote {args.output}", file=sys.stderr)
@@ -193,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
         except ImportError as exc:
             parser.error(f"install llmgateway[server] ({exc})")
         client = build_client(args.config or {}, env_file=None)
-        uvicorn.run(create_app(client, args.model, key), host="127.0.0.1", port=args.port)
+        uvicorn.run(create_app(client, args.model, key), host=args.host, port=args.port)
         return 0
 
     if args.command == "proxy":
