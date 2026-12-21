@@ -3,27 +3,16 @@
 # Credentials are NOT configured here (and are rejected if present): set provider env vars
 # such as OPENROUTER_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, DEEPSEEK_API_KEY.
 
-policy:                       # which routes may be chosen, and how they are ranked
-  providers: [openrouter, openai, anthropic, deepseek]   # or: all
-  require_credentials: true   # skip routes without an API key in the environment
-  excluded_quantizations: [fp4, int4, fp6, int8]         # low-bit endpoints change behaviour
-  allowed_variants: []        # e.g. [free]; ":batch" style variants are off by default
-                              # to allow batch routes: allowed_variants: [batch] (CLI: --allow-variant batch)
-  excluded_providers: []      # direct provider names or OpenRouter endpoint tags
-  min_context_length: null
-  input_tokens: 1500          # workload shape used for cost ranking
-  output_tokens: 80
-  prefer_direct_on_tie: true
-  allow_any_variant: false
+policy_file: policy.yaml   # default routing policy; keys under `policy:` here override it
 
 client:
   max_attempts: 3             # offers tried in price order; 1 disables fallback
 
 cache:                        # response cache; stores model outputs on disk
-  enabled: false              # keep off for data that must not persist (e.g. sealed test sets)
+  enabled: true               # keep off for data that must not persist (e.g. sealed test sets)
   path: .llmgateway/responses.sqlite   # relative = current dir; ~/ = home dir
   ttl_seconds: null
-  scope: offer                # offer: exact route+provider | model: survives route changes
+  scope: model                # offer: exact route+provider | model: survives route changes
 
 trace:                        # metadata-only traces (no prompts or responses unless print_cost: content)
   enabled: true               # master switch: false turns every sink below off, nothing is recorded

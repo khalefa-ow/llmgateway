@@ -569,3 +569,148 @@ def test_trace_enabled_switch(tmp_path):
     off = build_client({"trace": {"enabled": False, "path": str(path), "print_cost": True, "wandb": True, "weave": True}})
     assert len(on.tracer.sinks) == 1 and on.tracer.keep_in_memory
     assert off.tracer.sinks == [] and not off.tracer.keep_in_memory   # wandb/weave never initialized
+
+
+def test_policy_file_and_subscription_first(tmp_path, selector):
+    from llmgateway.config import load_config, policy_from_config
+    from llmgateway.selector import RouteSelector
+    (tmp_path / "policy.yaml").write_text("providers: [sub/openai, openai]\nrequire_credentials: false\ninput_tokens: 7\n")
+    (tmp_path / "c.yaml").write_text("policy_file: policy.yaml\npolicy:\n  input_tokens: 9\ntrace:\n  enabled: false\n")
+    cfg = load_config(tmp_path / "c.yaml")
+    policy = policy_from_config(cfg)
+    assert policy.providers == ("sub/openai", "openai") and policy.input_tokens == 9
+    client = LLMClient(selector=RouteSelector(sources=selector.sources, policy=policy, env={}))
+    ranked = client.quote("gpt-5.3-codex")
+    assert ranked[0].offer.source == "subscription" and ranked[0].estimated_cost == 0.0
+    assert ranked[0].offer.litellm_model.startswith("chatgpt/")
+    assert any(r.offer.source != "subscription" for r in ranked[1:])
+    with pytest.raises(ValueError):
+        policy_from_config({"policy": {"providers": ["sub/gemini"]}})
+
+
+def test_project_switch_live_and_from_file(tmp_path):
+    from llmgateway.tracing import Tracer
+
+    seen = []
+
+    class Sink:
+        def __call__(self, record):
+            pass
+
+        def set_project(self, name):
+            seen.append(name)
+
+    pfile = tmp_path / "project.json"
+    tracer = Tracer(Sink(), project_file=pfile)
+    assert tracer.set_project("  compiling   LLM ") == "compiling LLM"  # direct (API path)
+    assert seen == ["compiling LLM"] and json.loads(pfile.read_text()) == {"project": "compiling LLM"}
+    other = Tracer(Sink(), project_file=pfile)  # another process picks up the file
+    other.sync_project()
+    assert other.project == "compiling LLM"
+    pfile.write_text(json.dumps({"project": "second"}))
+    tracer.sync_project()
+    assert seen[-1] == "second"
+    tracer.set_project(None)
+    assert not pfile.exists() and seen[-1] is None
+    with pytest.raises(ValueError):
+        tracer.set_project("bad/name")
+
+
+def test_trace_view_renders_cost_request_response():
+    from llmgateway.traceview import render
+
+    page = render("p", [{"started_at": "t", "url": None, "status": "succeeded", "cost": 0.5, "duration_ms": 12.0,
+                         "input": [{"role": "user", "content": "q"}], "output": "<b>hi</b>",
+                         "attempts": [{"attempt": 1, "route": "direct", "provider": "openai", "status": "failed",
+                                       "error_type": "AuthenticationError", "duration_ms": 5.0},
+                                      {"attempt": 2, "route": "openrouter", "provider": "x", "status": "succeeded",
+                                       "cost": 0.5, "duration_ms": 7.0}]}])
+    assert "$0.500000" in page and "&lt;b&gt;hi" in page and "total $0.500000" in page
+    assert "AuthenticationError" in page and "2 attempt(s)" in page
+    from llmgateway.traceview import message_blocks
+
+    assert message_blocks([{"role": "user", "content": [{"type": "input_text", "text": "a\nb"}]},
+                           {"type": "function_call", "name": "sh", "arguments": "ls"},
+                           {"type": "additional_tools", "tools": [{"name": "exec"}]}]) == [
+        ("user", "a\nb"), ("tool call · sh", "ls"), ("tools available", "exec")]
+    assert 'href="#r0"' in page and 'id="r0"' in page and "<details>" in page  # clickable menu, collapsed request
+
+
+def test_request_trace_has_parent_and_children():
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from llmgateway import LLMClient, Offer, Tracer
+
+    events = []
+
+    class Sink:
+        wants_text = True
+
+        def begin_request(self, model, tags, messages):
+            events.append(("begin", model, messages))
+            return "H"
+
+        def end_request(self, handle, output, exc):
+            events.append(("end", handle, output, exc))
+
+        def __call__(self, record):
+            events.append(("attempt", record.attempt, record.status, record._request.handles.get(self)))
+
+    sink = Sink()
+    fail = Offer("direct", "openai", "m", "openai/m", "k", 1, 1, "K")
+
+    def transport(offer, messages, params):
+        if offer is fail:
+            raise RuntimeError("boom")
+        return TransportResult("ok", 1, 1, 0.25)
+
+    good = replace(fail, route="openrouter")
+    client = LLMClient(selector=SimpleNamespace(rank=lambda m, **k: []), transport=transport, tracer=Tracer(sink))
+    result = client.complete("m", [{"role": "user", "content": "q"}], offers=[fail, good])
+    assert result.content == "ok"
+    kinds = [e[0] for e in events]
+    assert kinds == ["begin", "attempt", "attempt", "end"]
+    assert [e[3] for e in events if e[0] == "attempt"] == ["H", "H"]  # both attempts hang off one request
+    end = events[-1]
+    assert end[2]["attempts"] == 2 and end[2]["cost"] == 0.25 and end[2]["status"] == "succeeded"
+    assert end[2]["output"] == "ok" and end[3] is None
+
+
+
+def test_project_scope_local_overrides_global(tmp_path):
+    from llmgateway.tracing import Tracer
+
+    seen = []
+
+    class Sink:
+        def __call__(self, record):
+            pass
+
+        def set_project(self, name):
+            seen.append(name)
+
+    files = {"local": tmp_path / "l.json", "global": tmp_path / "g.json"}
+    tracer = Tracer(Sink(), project_files=files)
+    assert tracer.set_project("G") == "G"
+    assert tracer.set_project("L", scope="local") == "L"
+    assert tracer.set_project("G2") == "L"  # local still wins
+    assert tracer.set_project(None, scope="local") == "G2"  # clearing local falls back to global
+    files["local"].write_text(json.dumps({"project": "X"}))  # another process
+    tracer.sync_project()
+    assert tracer.project == "X"
+    with pytest.raises(ValueError):
+        tracer.set_project("a", scope="elsewhere")
+
+
+def test_trace_record_to_dict_ignores_unpicklable_private_fields():
+    import threading
+
+    from llmgateway import TraceRecord
+
+    rec = TraceRecord(run_id="r", requested_model="m", route="direct", provider="p", provider_model_id="m",
+                      litellm_model="p/m", status="succeeded", cache_hit=False, latency_ms=1.0, tags={"a": "b"})
+    rec._request = threading.Lock()  # e.g. a span holding a Weave client
+    data = rec.to_dict()
+    assert "_request" not in data and "_text" not in data and data["tags"] == {"a": "b"} and data["model"] == "m"
+    json.dumps(data)

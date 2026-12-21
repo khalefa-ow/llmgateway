@@ -14,7 +14,7 @@ import yaml
 
 from llmgateway.cache import ResponseCache
 from llmgateway.catalog import JsonFetcher
-from llmgateway.client import LiteLLMTransport, LLMClient, SubscriptionProxy
+from llmgateway.client import LiteLLMTransport, LLMClient, SubscriptionProxy, split_subscription_providers
 from llmgateway.selector import RouteSelector, SelectionPolicy
 from llmgateway.tracing import JsonlTraceSink, PrintTraceSink, Tracer, WandbTraceSink, WeaveTraceSink
 
@@ -24,7 +24,22 @@ _POLICY_KEYS = {
     "prefer_direct_on_tie", "allow_any_variant",
 }
 _FROZENSET_KEYS = {"excluded_quantizations", "allowed_variants", "excluded_providers"}
-_SECTIONS = {"policy", "client", "cache", "trace", "catalog", "subscription"}
+# One user-level file, so `llmgateway project` works from any directory and every gateway shares it.
+# Override with LLMGATEWAY_PROJECT_FILE or `trace.project_file`.
+DEFAULT_PROJECT_FILE = os.environ.get("LLMGATEWAY_PROJECT_FILE") or "~/.config/llmgateway/project.json"
+DEFAULT_LOCAL_PROJECT_FILE = ".llmgateway/project.json"  # relative to the gateway's working directory
+
+
+def project_files(trace_cfg: dict[str, Any]) -> dict[str, str]:
+    """Scope -> file, highest precedence first."""
+
+    return {
+        "local": trace_cfg.get("local_project_file") or DEFAULT_LOCAL_PROJECT_FILE,
+        "global": trace_cfg.get("project_file") or DEFAULT_PROJECT_FILE,
+    }
+
+
+_SECTIONS = {"policy_file", "policy", "client", "cache", "trace", "catalog", "subscription"}
 _SECRET_KEYS = {"api_key", "apikey", "token", "access_token", "auth_token", "secret", "password"}
 _SECRET_SUFFIXES = ("_api_key", "_secret", "_password", "_access_token", "_auth_token")
 
@@ -50,6 +65,16 @@ def load_config(path: str | Path) -> dict[str, Any]:
         raise TypeError(f"config must be a mapping: {path}")
     _reject_unknown("config", payload, _SECTIONS)
     _reject_secrets(payload)
+    policy_file = payload.get("policy_file")
+    if policy_file:  # relative paths resolve against the config file; inline `policy:` keys override
+        target = Path(policy_file).expanduser()
+        if not target.is_absolute():
+            target = Path(path).resolve().parent / target
+        base = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
+        if not isinstance(base, dict):
+            raise TypeError(f"policy file must be a mapping: {target}")
+        _reject_unknown(f"policy file {target.name}", base, _POLICY_KEYS)
+        payload["policy"] = {**base, **(payload.get("policy") or {})}
     return payload
 
 
@@ -61,6 +86,7 @@ def policy_from_config(config: dict[str, Any]) -> SelectionPolicy:
         section["providers"] = None
     elif providers is not None:
         section["providers"] = tuple(providers)
+        split_subscription_providers(section["providers"])  # validate sub/... entries early
     for key in _FROZENSET_KEYS & section.keys():
         section[key] = frozenset(section[key] or ())
     return SelectionPolicy(**section)
@@ -114,7 +140,7 @@ def build_client(
         cache = ResponseCache(cache_cfg["path"], ttl_seconds=cache_cfg.get("ttl_seconds"))
 
     trace_cfg = dict(config.get("trace") or {})
-    _reject_unknown("trace", trace_cfg, {"enabled", "path", "keep_in_memory", "run_id", "print_cost", "wandb", "weave"})
+    _reject_unknown("trace", trace_cfg, {"enabled", "path", "keep_in_memory", "run_id", "print_cost", "wandb", "weave", "project_file", "local_project_file"})
     enabled = trace_cfg.get("enabled", True)  # master switch: false = no sinks, nothing recorded
     sinks: list = [JsonlTraceSink(trace_cfg["path"])] if enabled and trace_cfg.get("path") else []
     print_cfg = trace_cfg.get("print_cost") if enabled else None
@@ -134,7 +160,9 @@ def build_client(
         *sinks,
         keep_in_memory=enabled and trace_cfg.get("keep_in_memory", True),
         run_id=trace_cfg.get("run_id"),
+        project_files=project_files(trace_cfg) if enabled else None,
     )
+    tracer.sync_project()  # a project chosen earlier with `llmgateway project` / the API wins
 
     client_cfg = dict(config.get("client") or {})
     _reject_unknown("client", client_cfg, {"max_attempts"})

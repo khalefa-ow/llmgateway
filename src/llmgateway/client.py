@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 from llmgateway.cache import ResponseCache, stable_hash
 from llmgateway.catalog import Offer
-from llmgateway.selector import RankedOffer, RouteSelector
+from llmgateway.selector import NoOfferError, RankedOffer, RouteSelector
 from llmgateway.tracing import Tracer, TraceRecord
 
 Messages = Sequence[dict[str, Any]]
@@ -28,6 +28,30 @@ def parse_subscription(model: str) -> tuple[str | None, str]:
     if provider not in {"anthropic", "openai"} or not name.strip():
         raise ValueError(f"expected sub/anthropic, sub/openai or sub/chatgpt followed by a model, got {model!r}")
     return provider, name
+
+
+def split_subscription_providers(providers: Sequence[str] | None) -> tuple[list[str], Sequence[str] | None]:
+    """Split ``sub``/``sub/<name>`` policy entries from ordinary providers.
+
+    Returns (subscription providers in listed order, remaining providers; ``None`` means all).
+    """
+
+    if providers is None:
+        return [], None
+    subs: list[str] = []
+    paid: list[str] = []
+    for entry in providers:
+        if entry != "sub" and not entry.startswith(SUBSCRIPTION_PREFIX):
+            paid.append(entry)
+            continue
+        name = "" if entry == "sub" else entry.removeprefix(SUBSCRIPTION_PREFIX)
+        name = "openai" if name == "chatgpt" else name
+        if name not in {"", "openai", "anthropic"}:
+            raise ValueError(f"unknown subscription provider {entry!r}: use sub, sub/openai, sub/chatgpt or sub/anthropic")
+        for item in [name] if name else ["openai", "anthropic"]:
+            if item not in subs:
+                subs.append(item)
+    return subs, tuple(paid)
 
 
 @dataclass
@@ -208,17 +232,8 @@ class LLMClient:
         self.tracer = tracer or Tracer()
         self.max_attempts = max(1, max_attempts)
 
-    def quote(self, model: str, **policy_overrides: Any) -> list[RankedOffer]:
-        """Rank subscription routes.
-
-        ``sub/anthropic/<model>`` uses the Claude subscription proxy. ``sub/openai/<model>``
-        and ``sub/chatgpt/<model>`` use LiteLLM's ``chatgpt/`` provider and its persisted ChatGPT OAuth login.
-        """
-
-        provider, name = parse_subscription(model)
-        if provider is None:
-            return self.selector.rank(model, **policy_overrides)
-        overrides = {**policy_overrides, "providers": (provider,), "require_credentials": False}
+    def _subscription_routes(self, provider: str, name: str, overrides: dict[str, Any]) -> list[RankedOffer]:
+        overrides = {**overrides, "providers": (provider,), "require_credentials": False}
         ranked = self.selector.rank(name, **overrides)
         if provider == "openai":
             return [
@@ -237,6 +252,39 @@ class LLMClient:
             ]
         return [replace(r, offer=replace(r.offer, source=SUBSCRIPTION_SOURCE)) for r in ranked]
 
+    def quote(self, model: str, **policy_overrides: Any) -> list[RankedOffer]:
+        """Rank routes, subscription routes first when the policy enables them.
+
+        ``sub/anthropic/<model>`` uses the Claude subscription proxy. ``sub/openai/<model>``
+        and ``sub/chatgpt/<model>`` use LiteLLM's ``chatgpt/`` provider and its persisted ChatGPT OAuth login.
+        A plain model name also gets subscription routes (ahead of paid ones) when
+        ``policy.providers`` lists ``sub``, ``sub/openai``, ``sub/chatgpt`` or ``sub/anthropic``.
+        """
+
+        provider, name = parse_subscription(model)
+        if provider is not None:
+            return self._subscription_routes(provider, name, policy_overrides)
+        providers = policy_overrides.get(
+            "providers", getattr(getattr(self.selector, "policy", None), "providers", None)
+        )
+        subs, paid = split_subscription_providers(providers)
+        if subs:
+            policy_overrides = {**policy_overrides, "providers": paid}
+        routes: list[RankedOffer] = []
+        for sub_provider in subs:
+            try:
+                routes += self._subscription_routes(sub_provider, model, policy_overrides)
+            except NoOfferError:
+                continue  # e.g. a GPT model has no Anthropic subscription route
+        if routes and not paid:
+            return routes
+        try:
+            return routes + self.selector.rank(model, **policy_overrides)
+        except NoOfferError:
+            if routes:
+                return routes
+            raise
+
     def cheapest(self, model: str, **policy_overrides: Any) -> Offer:
         return self.selector.cheapest(model, **policy_overrides)
 
@@ -248,7 +296,7 @@ class LLMClient:
         )
         return stable_hash({"identity": identity, "messages": list(messages), "params": params})
 
-    def _trace(self, model: str, offer: Offer, attempt: int, **fields: Any) -> TraceRecord:
+    def _trace(self, model: str, offer: Offer, attempt: int, _span: Any = None, **fields: Any) -> TraceRecord:
         record = TraceRecord(
             run_id=self.tracer.run_id,
             requested_model=model,
@@ -257,6 +305,7 @@ class LLMClient:
             provider_model_id=offer.model_id,
             litellm_model=offer.litellm_model,
             attempt=attempt,
+            _request=_span,
             quoted_input_cost_per_token=offer.input_cost_per_token,
             quoted_output_cost_per_token=offer.output_cost_per_token,
             **fields,
@@ -277,7 +326,41 @@ class LLMClient:
         **params: Any,
     ) -> CompletionResult:
         """Call ``model`` via the cheapest route. ``params`` go to the transport (e.g.
-        ``temperature``, ``max_tokens``, ``response_format``)."""
+        ``temperature``, ``max_tokens``, ``response_format``).
+
+        The whole call is one trace: a parent span for the request, one child span per route tried.
+        """
+
+        span = self.tracer.begin_request(model, dict(tags or {}), list(messages))
+        try:
+            result = self._complete(
+                model, messages, offers=offers, use_cache=use_cache, tags=tags, policy=policy,
+                _on_event=_on_event, _span=span, **params,
+            )
+        except Exception as exc:
+            span.end(exception=exc)
+            raise
+        span.end(output={
+            "status": "succeeded", "route": result.offer.route, "provider": result.offer.provider,
+            "cache_hit": result.cached, "input_tokens": result.input_tokens,
+            "output_tokens": result.output_tokens,
+            **({"output": result.content} if self.tracer.wants_text else {}),
+        })
+        return result
+
+    def _complete(
+        self,
+        model: str,
+        messages: Messages,
+        *,
+        offers: Sequence[Offer] | None,
+        use_cache: bool,
+        tags: dict[str, str] | None,
+        policy: dict[str, Any] | None,
+        _on_event: Callable[[str], None] | None,
+        _span: Any,
+        **params: Any,
+    ) -> CompletionResult:
 
         candidates = list(offers) if offers else [r.offer for r in self.quote(model, **(policy or {}))]
         prompt_sha256 = stable_hash(list(messages))
@@ -303,7 +386,7 @@ class LLMClient:
                 hit = self.cache.get(key)
                 if hit is not None:
                     record = self._trace(
-                        model, offer, attempt, status="succeeded", cache_hit=True,
+                        model, offer, attempt, _span=_span, status="succeeded", cache_hit=True,
                         latency_ms=(time.perf_counter() - started) * 1000,
                         input_tokens=hit.get("input_tokens"), output_tokens=hit.get("output_tokens"),
                         prompt_sha256=prompt_sha256, tags=tags, _text=text(hit["content"]),
@@ -321,7 +404,7 @@ class LLMClient:
                 result = self.transport(offer, messages, options)
             except Exception as exc:  # noqa: BLE001 - try the next-cheapest route
                 self._trace(
-                    model, offer, attempt, status="failed", cache_hit=False,
+                    model, offer, attempt, _span=_span, status="failed", cache_hit=False,
                     latency_ms=(time.perf_counter() - started) * 1000,
                     prompt_sha256=prompt_sha256, error_type=type(exc).__name__, tags=tags,
                     _text=text(None),
@@ -337,7 +420,7 @@ class LLMClient:
                 else None
             )
             record = self._trace(
-                model, offer, attempt, status="succeeded", cache_hit=False, latency_ms=latency_ms,
+                model, offer, attempt, _span=_span, status="succeeded", cache_hit=False, latency_ms=latency_ms,
                 input_tokens=result.input_tokens, output_tokens=result.output_tokens,
                 priced_cost=priced, reported_cost=result.reported_cost,
                 prompt_sha256=prompt_sha256, provider_request_id=result.request_id, tags=tags,

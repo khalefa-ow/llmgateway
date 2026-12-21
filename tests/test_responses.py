@@ -12,6 +12,7 @@ from llmgateway.catalog import Offer
 from llmgateway.client import LLMClient
 from llmgateway.responses import create_app
 from llmgateway.selector import RankedOffer
+from llmgateway.tracing import Tracer
 
 
 class Payload(BaseModel):
@@ -27,7 +28,8 @@ def gateway(monkeypatch, tmp_path):
 
     selector = SimpleNamespace(rank=rank)
     cache = ResponseCache(tmp_path / "cache.db")
-    client = LLMClient(selector=selector, cache=cache)
+    tracer = Tracer(project_files={"local": tmp_path / "l.json", "global": tmp_path / "g.json"})
+    client = LLMClient(selector=selector, cache=cache, tracer=tracer)
     fake = SimpleNamespace()
     monkeypatch.setitem(sys.modules, "litellm", fake)
     app = create_app(client, None, "test")
@@ -123,3 +125,17 @@ def test_optional_allowlist():
     with TestClient(app, headers={"Authorization": "Bearer test"}) as http:
         assert http.get("/v1/models").json()["data"][0]["id"] == "allowed"
         assert http.post("/v1/responses", json={"model": "other", "input": "hi"}).status_code == 404
+
+
+def test_admin_project_endpoint(gateway):
+    http, _, _ = gateway
+    assert http.get("/v1/admin/project").json() == {"project": None, "scopes": ["global", "local"]}
+    assert http.put("/v1/admin/project", json={"project": 5}).status_code == 400
+    assert http.put("/v1/admin/project", json={"project": "a/b"}).status_code == 400
+    assert http.put("/v1/admin/project", json={"project": "x", "scope": "nope"}).status_code == 400
+    put = lambda body: http.put("/v1/admin/project", json=body).json()
+    assert put({"project": "compiling LLM"}) == {"project": "compiling LLM", "scope": "global"}
+    assert put({"project": "mine", "scope": "local"})["project"] == "mine"
+    assert http.get("/v1/admin/project").json()["project"] == "mine"  # local overrides global
+    assert put({"project": None, "scope": "local"})["project"] == "compiling LLM"
+    assert put({"project": None})["project"] is None

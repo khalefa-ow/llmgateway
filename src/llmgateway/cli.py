@@ -71,8 +71,85 @@ def main(argv: list[str] | None = None) -> int:
     trace_last.add_argument("--content", action="store_true", help="print the latest input and output")
     trace_last.add_argument("--html", action="store_true", help="render the latest input and output as HTML")
     trace_last.add_argument("--env-file", default=".env")
+    project = sub.add_parser("project", help="switch the W&B/Weave project new traces go to (no restart)")
+    project.add_argument("name", nargs="?", help='e.g. "compiling LLM"; omit to show the current one')
+    project.add_argument("--scope", choices=["global", "local"], default="global",
+                         help="global: one user-level setting shared by every gateway; "
+                              "local: this directory only, overrides global (default: global)")
+    project.add_argument("--reset", action="store_true", help="clear the project chosen in --scope")
+    project.add_argument("--config", default="llmgateway.example.yaml")
+    project.add_argument("--url", help="instead of the shared file, call a running gateway, e.g. http://127.0.0.1:4001 "
+                                       "(uses LLMGATEWAY_API_KEY)")
+    project.add_argument("--env-file", default=".env")
+    traces = sub.add_parser("traces", help="render calls stored in W&B Weave as HTML (request, response, cost)")
+    traces.add_argument("--project", help="default: the active project, else the config's weave project")
+    traces.add_argument("--entity")
+    traces.add_argument("--limit", type=int, default=20)
+    traces.add_argument("--output", "-o", help="write HTML here instead of stdout")
+    traces.add_argument("--config", default="llmgateway.example.yaml")
+    traces.add_argument("--env-file", default=".env")
     args = parser.parse_args(argv)
     load_env_file(args.env_file)
+
+    if args.command in {"project", "traces"}:
+        from llmgateway.config import load_config, project_files
+
+        config = load_config(args.config) if args.config and Path(args.config).is_file() else {}
+        trace_cfg = config.get("trace") or {}
+        files = {scope: Path(path).expanduser() for scope, path in project_files(trace_cfg).items()}
+        weave_cfg = trace_cfg.get("weave")
+        weave_cfg = weave_cfg if isinstance(weave_cfg, dict) else {}
+
+        def saved(scope: str) -> str | None:
+            try:
+                return json.loads(files[scope].read_text(encoding="utf-8"))["project"]
+            except (OSError, ValueError, KeyError):
+                return None
+
+        def active_project() -> str | None:
+            return saved("local") or saved("global")
+
+        if args.command == "project":
+            from llmgateway.tracing import normalize_project
+
+            if args.url:
+                import urllib.request
+
+                data = None if args.name is None and not args.reset else json.dumps(
+                    {"project": None if args.reset else args.name, "scope": args.scope}).encode()
+                req = urllib.request.Request(
+                    args.url.rstrip("/") + "/v1/admin/project", data=data, method="PUT" if data else "GET",
+                    headers={"Authorization": f"Bearer {os.getenv('LLMGATEWAY_API_KEY', '')}",
+                             "Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    print(resp.read().decode())
+                return 0
+            target = files[args.scope]
+            if args.reset:
+                target.unlink(missing_ok=True)
+            elif args.name:
+                try:
+                    name = normalize_project(args.name)
+                except ValueError as exc:
+                    print(f"error: {exc}", file=sys.stderr)
+                    return 2
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(json.dumps({"project": name}), encoding="utf-8")
+            print(active_project() or f"(config default: {weave_cfg.get('project', 'llmgateway')})")
+            for scope in ("local", "global"):
+                print(f"  {scope:<6} {saved(scope) or '-'}  ({files[scope]})", file=sys.stderr)
+            return 0
+
+        from llmgateway.traceview import fetch_calls, render
+
+        name = args.project or active_project() or weave_cfg.get("project", "llmgateway")
+        page = render(name, fetch_calls(name, args.entity or weave_cfg.get("entity"), args.limit))
+        if args.output:
+            Path(args.output).write_text(page, encoding="utf-8")
+            print(f"wrote {args.output}", file=sys.stderr)
+        else:
+            print(page)
+        return 0
 
     if args.command == "trace-last":
         from llmgateway.config import load_config

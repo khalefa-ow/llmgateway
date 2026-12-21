@@ -108,6 +108,25 @@ def create_app(client: LLMClient, models: list[str] | None, key: str) -> FastAPI
             for model in models or []
         ]}
 
+    @app.get("/v1/admin/project")
+    def get_project():
+        client.tracer.sync_project()
+        return {"project": client.tracer.project, "scopes": sorted(client.tracer.project_files)}
+
+    @app.put("/v1/admin/project")
+    async def put_project(body: dict):
+        """Send new traces to another W&B/Weave project; ``scope`` is global (default) or local (overrides global); ``{"project": null}`` clears that scope."""
+        name, scope = body.get("project"), body.get("scope", "global")
+        if (name is not None and not isinstance(name, str)) or not isinstance(scope, str):
+            return error("Expected a project name or null, and scope global or local", 400)
+        try:
+            project = await asyncio.to_thread(client.tracer.set_project, name, scope)
+        except ValueError as exc:
+            return error(str(exc), 400)
+        except Exception:
+            return error("Could not switch project", 502)
+        return {"project": project, "scope": scope}
+
     @app.post("/v1/responses")
     async def respond(body: dict, request: Request):
         model = body.get("model")

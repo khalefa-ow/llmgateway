@@ -137,9 +137,52 @@ from llmgateway import build_client
 client = build_client("llmgateway.yaml")
 ```
 
-Sections: `policy` (route filters and ranking workload), `client`, `cache`, `trace`, `catalog`.
+Sections: `policy_file` / `policy` (route filters and ranking workload), `client`, `cache`, `trace`, `catalog`.
 Unknown keys are rejected, and credentials in the file are refused; use provider environment
 variables instead.
+
+### Routing policy file
+
+The default routing policy lives in [policy.yaml](policy.yaml) and is loaded with `policy_file: policy.yaml`
+in the main config (relative to that config file). Keys under an inline `policy:` section override it.
+
+`providers` may include subscription entries: `sub/openai` (alias `sub/chatgpt`) for the ChatGPT/Codex
+subscription, `sub/anthropic` for the Claude subscription, or `sub` for both. For a plain model name such as
+`gpt-5.6-luna`, subscription routes are quoted at $0 and tried first; the paid providers listed after them
+are fallbacks, up to `client.max_attempts`. Remove the `sub/...` entries to never use a subscription. A model a
+subscription does not offer (for example a GPT model on `sub/anthropic`) simply skips that entry. Explicit
+`sub/<provider>/<model>` names still pin one subscription.
+
+## Trace viewer and project switching
+
+```bash
+# HTML of the latest calls from W&B Weave: request, response, cost, tokens, latency
+uv run llmgateway traces --limit 20 -o traces.html          # --project NAME to pick another project
+
+# send NEW traces to another W&B/Weave project, no gateway restart (a separator for your work)
+uv run llmgateway project "compiling LLM"                   # shared file; the gateway picks it up on the next call
+uv run llmgateway project                                   # show the active project
+uv run llmgateway project --reset                           # back to the config's project
+uv run llmgateway project "compiling LLM" --url http://127.0.0.1:4001   # via the running gateway
+```
+
+Scopes: `--scope global` (default) is one user-level setting, `~/.config/llmgateway/project.json`, shared by
+every gateway and directory. `--scope local` writes `.llmgateway/project.json` in the current directory and
+overrides global for a gateway started from that directory; `--reset --scope local` falls back to global.
+`uv run llmgateway project` prints the active project, and each scope's value on stderr.
+
+```bash
+uv run llmgateway project "compiling LLM"                  # global
+uv run llmgateway project "scratch" --scope local          # this directory only, wins over global
+uv run llmgateway project --reset --scope local            # drop the local override
+```
+
+Another application can call the gateway directly (same `Authorization: Bearer $LLMGATEWAY_API_KEY`):
+`PUT /v1/admin/project` with `{"project": "compiling LLM", "scope": "global"}` (`scope` defaults to global;
+`"project": null` clears that scope), and `GET /v1/admin/project` to read the project in effect.
+Files can be moved with `trace.project_file` (global; or `LLMGATEWAY_PROJECT_FILE`) and `trace.local_project_file`.
+Choices survive restarts. Project names are 1-128 characters without `/ \ # ? % :`.
+`traces` shows request/response text only when `trace.weave.content: true`.
 
 ## Claude subscription via LiteLLM proxy
 
