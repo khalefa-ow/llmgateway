@@ -5,10 +5,11 @@ import json
 import secrets
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 
 from llmgateway.client import LLMClient, TransportResult, parse_subscription
 from llmgateway.selector import NoOfferError
+from llmgateway.webui import PAGE
 
 # Never forward arbitrary client kwargs to LiteLLM (credentials, base URL, etc.).
 TRACE_HEADER = "x-trace-"  # header prefix for per-call trace tags; Starlette lowercases names
@@ -96,6 +97,8 @@ def create_app(client: LLMClient, models: list[str] | None, key: str) -> FastAPI
 
     @app.middleware("http")
     async def authenticate(request: Request, call_next):
+        if request.method == "GET" and request.url.path in ("/", "/traces"):  # static page; data calls need the key
+            return HTMLResponse(PAGE)
         if not secrets.compare_digest(request.headers.get("authorization", "").encode(),
                                       f"Bearer {key}".encode()):
             return error("Invalid gateway key", 401)
@@ -126,6 +129,30 @@ def create_app(client: LLMClient, models: list[str] | None, key: str) -> FastAPI
         except Exception:
             return error("Could not switch project", 502)
         return {"project": project, "scope": scope}
+
+    @app.get("/v1/admin/traces")
+    async def search_traces(request: Request):
+        """Search this gateway's traces: ``q``, ``model``, ``status``, ``since``, ``min_cost``, ``limit``,
+        ``scan``; ``format=html`` returns the trace page instead of JSON."""
+        from llmgateway.traceview import fetch_calls, matcher, render
+
+        q = request.query_params
+        sink = next((s for s in client.tracer.sinks if getattr(s, "client", None) is not None
+                     and hasattr(s, "begin_request")), None)
+        if sink is None:
+            return error("Weave tracing is not enabled on this gateway", 404)
+        try:
+            keep = matcher(q.get("q"), q.get("model"), q.get("status"), q.get("since"),
+                           float(q["min_cost"]) if q.get("min_cost") else None)
+            limit, scan = int(q.get("limit", 20)), int(q.get("scan", 3000))
+        except ValueError as exc:
+            return error(f"Bad query: {exc}", 400)
+        project = client.tracer.project or sink._default[0]
+        rows = await asyncio.to_thread(fetch_calls, project, None, limit, keep, scan, sink.client)
+        if q.get("format") == "html":
+            return HTMLResponse(render(project, rows))
+        return Response(json.dumps({"project": project, "count": len(rows), "traces": rows}, default=str),
+                        media_type="application/json")
 
     @app.post("/v1/responses")
     async def respond(body: dict, request: Request):

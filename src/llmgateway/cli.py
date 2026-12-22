@@ -49,7 +49,7 @@ def gateway_url(url: str | None, port: int | None) -> str | None:
     return f"http://127.0.0.1:{port}" if port else None
 
 
-def gateway_request(base: str, path: str, body: dict | None = None) -> dict:
+def gateway_request(base: str, path: str, body: dict | None = None, raw: bool = False):
     """Call a running gateway's admin API with $LLMGATEWAY_API_KEY."""
 
     import urllib.request
@@ -60,7 +60,8 @@ def gateway_request(base: str, path: str, body: dict | None = None) -> dict:
         headers={"Authorization": f"Bearer {os.getenv('LLMGATEWAY_API_KEY', '')}",
                  "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=60) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        text = resp.read().decode("utf-8")
+        return text if raw else json.loads(text)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -196,16 +197,25 @@ def main(argv: list[str] | None = None) -> int:
 
         from llmgateway.traceview import fetch_calls, render
 
-        name = args.project
         base = gateway_url(args.url, args.port)
-        if not name and base:
+        if base:  # let the running gateway search its own traces (with its own W&B login)
+            from urllib.parse import urlencode
+
+            query = {"format": "html", "limit": args.limit, "scan": args.scan, "q": args.search,
+                     "model": args.model, "status": args.status, "since": args.since, "min_cost": args.min_cost}
             try:
-                name = gateway_request(base, "/v1/admin/project").get("project")
+                page = gateway_request(base, "/v1/admin/traces?" + urlencode(
+                    {k: v for k, v in query.items() if v is not None}), raw=True)
             except OSError as exc:
-                print(f"error: could not reach the gateway at {base}: {exc}", file=sys.stderr)
+                print(f"error: could not search the gateway at {base}: {exc}", file=sys.stderr)
                 return 1
-            print(f"project from {base}: {name}", file=sys.stderr)
-        name = name or active_project() or weave_cfg.get("project", "llmgateway")
+            if args.output:
+                Path(args.output).write_text(page, encoding="utf-8")
+                print(f"wrote {args.output}", file=sys.stderr)
+            else:
+                print(page)
+            return 0
+        name = args.project or active_project() or weave_cfg.get("project", "llmgateway")
         from llmgateway.traceview import matcher
 
         try:
@@ -266,6 +276,9 @@ def main(argv: list[str] | None = None) -> int:
         except ImportError as exc:
             parser.error(f"install llmgateway[server] ({exc})")
         client = build_client(args.config or {}, env_file=None)
+        shown = "localhost" if args.host in {"0.0.0.0", "::"} else args.host
+        print(f"gateway:      http://{shown}:{args.port}/v1\ntrace search: http://{shown}:{args.port}/traces",
+              file=sys.stderr)
         uvicorn.run(create_app(client, args.model, key), host=args.host, port=args.port)
         return 0
 

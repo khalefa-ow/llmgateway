@@ -139,3 +139,39 @@ def test_admin_project_endpoint(gateway):
     assert http.get("/v1/admin/project").json()["project"] == "mine"  # local overrides global
     assert put({"project": None, "scope": "local"})["project"] == "compiling LLM"
     assert put({"project": None})["project"] is None
+
+
+def test_admin_traces_search(tmp_path):
+    from datetime import datetime, timedelta
+
+    t0 = datetime(2026, 12, 21, 4, 0, 0)
+    call = lambda i, text: SimpleNamespace(
+        id=i, parent_id=None, op_name="llmgateway.request", started_at=t0, ended_at=t0 + timedelta(seconds=1),
+        display_name="", ui_url=None, inputs={"requested_model": "luna", "input": text},
+        output={"status": "succeeded", "cost": 0.1})
+    weave = SimpleNamespace(client=SimpleNamespace(
+        get_calls=lambda **kw: [call("a", "explain kv cache"), call("b", "time in egypt")]),
+        begin_request=None, _default=("proj", None))
+
+    def app_with(*sinks):
+        tracer = Tracer(*sinks, project_files={"local": tmp_path / "l.json"})
+        return TestClient(create_app(LLMClient(selector=None, tracer=tracer), None, "k"),
+                          headers={"Authorization": "Bearer k"})
+
+    assert app_with().get("/v1/admin/traces").status_code == 404  # no Weave sink
+    http = app_with(weave)
+    body = http.get("/v1/admin/traces", params={"q": "KV cache"}).json()
+    assert (body["project"], body["count"], body["traces"][0]["id"]) == ("proj", 1, "a")
+    assert http.get("/v1/admin/traces", params={"q": "nothing"}).json()["count"] == 0
+    assert http.get("/v1/admin/traces", params={"since": "bogus"}).status_code == 400
+    page = http.get("/v1/admin/traces", params={"format": "html", "q": "egypt"})
+    assert "time in egypt" in page.text and "explain kv" not in page.text
+
+
+def test_trace_search_page_is_served_without_key(gateway):
+    http, _, _ = gateway
+    for path in ("/", "/traces"):
+        page = http.get(path, headers={"Authorization": ""})
+        assert page.status_code == 200 and "/v1/admin/traces" in page.text
+    assert http.get("/v1/admin/traces", headers={"Authorization": ""}).status_code == 401
+    assert http.post("/traces", headers={"Authorization": ""}).status_code == 401

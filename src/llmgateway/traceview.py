@@ -67,15 +67,18 @@ def matcher(search: str | None = None, model: str | None = None, status: str | N
     return keep
 
 
-def fetch_calls(project: str, entity: str | None = None, limit: int = 20, keep=None, scan: int = 3000) -> list[dict]:
+def fetch_calls(project: str, entity: str | None = None, limit: int = 20, keep=None, scan: int = 3000,
+                client: Any = None) -> list[dict]:
     """Newest-first requests (one trace each) with their ``attempts``; also lists pre-trace flat calls.
 
-    ``keep`` filters requests; ``scan`` is how many recent calls to look through when it is set."""
+    ``keep`` filters requests; ``scan`` is how many recent calls to look through when it is set.
+    ``client`` is an already-open Weave client (a running gateway passes its own)."""
 
-    import weave
+    if client is None:
+        import weave
 
-    client = weave.init(f"{entity}/{project}" if entity else project,
-                        settings={"implicitly_patch_integrations": False})
+        client = weave.init(f"{entity}/{project}" if entity else project,
+                            settings={"implicitly_patch_integrations": False})
     requests, attempts, legacy = [], {}, []
     # Weave stores op names as full references, so filter by name here. Scan a window big enough
     # that the newest requests aren't pushed out by the child spans that share it.

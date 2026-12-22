@@ -158,7 +158,9 @@ subscription does not offer (for example a GPT model on `sub/anthropic`) simply 
 ```bash
 # HTML of the latest calls from W&B Weave: request, response, cost, tokens, latency
 uv run llmgateway traces --limit 20 -o traces.html          # --project NAME to pick another project
-uv run llmgateway traces --port 4002 -o traces.html        # project of the gateway on that port (or --url http://host:port)
+uv run llmgateway traces --port 4002 -q egypt -o hits.html    # search the traces of the gateway running on that port (or --url http://host:port)
+# or open http://127.0.0.1:4002/traces in a browser: a search form served by the gateway itself (enter the gateway key once)
+curl -H "Authorization: Bearer $LLMGATEWAY_API_KEY" 'http://127.0.0.1:4002/v1/admin/traces?q=kv+cache&since=2h'   # JSON; add &format=html for the page
 uv run llmgateway traces -q "kv cache" --model luna --since 2h --status succeeded -o hits.html   # query: words, model, status, time, --min-cost
 # Windows: prefer -o over `>` (PowerShell re-encodes redirected output); `serve --host 0.0.0.0` to reach a WSL gateway
 
