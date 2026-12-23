@@ -1,7 +1,8 @@
-"""Run ``llmgateway serve`` in the background: a systemd user unit on Linux, a Task Scheduler task on Windows.
+"""Run ``llmgateway serve`` in the background: a systemd user unit on Linux, a tray icon on Windows.
 
-The Windows task starts at boot (as SYSTEM-less current user, with restart on failure) and needs no extra
-packages; a true Windows service would need pywin32 or NSSM.
+On Windows a per-user startup entry (HKCU Run key, no Administrator rights needed) starts the tray icon
+(``llmgateway tray``) at logon; the tray runs ``serve`` as a hidden child, restarts it if it crashes, and gives
+start / stop / restart / log controls.
 """
 
 from __future__ import annotations
@@ -14,14 +15,34 @@ from pathlib import Path
 NAME = "llmgateway"
 
 
-def serve_command(port: int, host: str, config: str | None, env_file: str | None) -> list[str]:
-    """Absolute-path command line, so the service doesn't depend on the shell's cwd or PATH."""
+def gui_python() -> str:
+    """pythonw.exe next to the current interpreter on Windows (no console window), else the interpreter."""
 
-    cmd = [sys.executable, "-m", "llmgateway.cli", "serve", "--port", str(port), "--host", host]
+    exe = Path(sys.executable)
+    windowless = exe.with_name("pythonw.exe")
+    return str(windowless) if os.name == "nt" and windowless.is_file() else str(exe)
+
+
+def serve_command(port: int, host: str, config: str | None, env_file: str | None,
+                  base_dir: str | Path | None = None, command: str = "serve") -> list[str]:
+    """Absolute-path command line, so the service doesn't depend on the shell's cwd or PATH.
+
+    ``command="tray"`` runs the tray icon (which starts ``serve`` itself) under a windowless interpreter.
+    """
+
+    base = Path(base_dir or Path.cwd()).resolve()
+
+    def absolute(path: str) -> str:
+        return str((base / path).resolve()) if not Path(path).is_absolute() else str(Path(path).resolve())
+
+    python = gui_python() if command == "tray" else sys.executable
+    cmd = [python, "-m", "llmgateway.cli", command, "--port", str(port), "--host", host]
     if config:
-        cmd += ["--config", str(Path(config).resolve())]
+        cmd += ["--config", absolute(config)]
     if env_file:
-        cmd += ["--env-file", str(Path(env_file).resolve())]
+        cmd += ["--env-file", absolute(env_file)]
+    if command == "tray":
+        cmd += ["--base-dir", str(base)]
     return cmd
 
 
@@ -40,38 +61,87 @@ def _run(args: list[str]) -> int:
     return subprocess.run(args).returncode
 
 
-def windows_task_xml(cmd: list[str], workdir: Path) -> str:
-    from xml.sax.saxutils import escape
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
-    args = subprocess.list2cmdline(cmd[1:])
-    return f"""<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>
-  </Settings>
-  <Actions><Exec><Command>{escape(cmd[0])}</Command><Arguments>{escape(args)}</Arguments>
-    <WorkingDirectory>{escape(str(workdir))}</WorkingDirectory></Exec></Actions>
-</Task>"""
+
+def windows_command_line(cmd: list[str]) -> str:
+    """The per-user startup entry: one quoted command line (no working directory; the tray gets --base-dir)."""
+
+    return subprocess.list2cmdline(cmd)
+
+
+def pid_path(workdir: Path) -> Path:
+    return workdir / ".llmgateway" / "tray.pid"
+
+
+def _tray_pid(workdir: Path) -> int | None:
+    """PID of the running tray started from ``workdir``, or None (stale files are ignored)."""
+
+    try:
+        pid = int(pid_path(workdir).read_text().strip())
+    except (OSError, ValueError):
+        return None
+    listing = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                             capture_output=True, text=True).stdout.lower()
+    return pid if "python" in listing else None
+
+
+def _windows(action: str, cmd: list[str], workdir: Path) -> int:
+    """HKCU Run entry + tray process: needs no Administrator rights, unlike Task Scheduler."""
+
+    import winreg
+
+    def start() -> int:
+        if _tray_pid(workdir):
+            print("tray already running")
+            return 0
+        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
+        subprocess.Popen(cmd, cwd=workdir, creationflags=flags, close_fds=True, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print("tray started; the gateway comes up in a few seconds")
+        return 0
+
+    def stop() -> int:
+        pid = _tray_pid(workdir)
+        if not pid:
+            print("tray not running")
+            return 0
+        code = _run(["taskkill", "/PID", str(pid), "/T", "/F"])  # its `serve` child exits with it
+        pid_path(workdir).unlink(missing_ok=True)
+        return code
+
+    if action == "install":
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            winreg.SetValueEx(key, NAME, 0, winreg.REG_SZ, windows_command_line(cmd))
+        print(f"starts at logon: HKCU\\{RUN_KEY}\\{NAME}")
+        stop()
+        return start()
+    if action == "uninstall":
+        stop()
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+                winreg.DeleteValue(key, NAME)
+        except FileNotFoundError:
+            pass
+        return 0
+    if action == "start":
+        return start()
+    if action == "stop":
+        return stop()
+    try:  # status
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            entry = winreg.QueryValueEx(key, NAME)[0]
+    except FileNotFoundError:
+        entry = None
+    pid = _tray_pid(workdir)
+    print(f"starts at logon: {entry or 'no (not installed)'}")
+    print(f"tray:            {f'running (pid {pid})' if pid else 'not running'}")
+    return 0 if pid else 3
 
 
 def manage(action: str, cmd: list[str], workdir: Path) -> int:
     if os.name == "nt":
-        if action == "install":
-            xml = Path(os.environ.get("TEMP", ".")) / f"{NAME}-task.xml"
-            xml.write_text(windows_task_xml(cmd, workdir), encoding="utf-16")
-            code = _run(["schtasks", "/Create", "/F", "/TN", NAME, "/XML", str(xml)])
-            return code or _run(["schtasks", "/Run", "/TN", NAME])
-        verb = {"uninstall": ["/End", "/TN", NAME], "start": ["/Run", "/TN", NAME], "stop": ["/End", "/TN", NAME],
-                "status": ["/Query", "/TN", NAME, "/V", "/FO", "LIST"]}[action]
-        if action == "uninstall":
-            _run(["schtasks", *verb])
-            return _run(["schtasks", "/Delete", "/F", "/TN", NAME])
-        return _run(["schtasks", *verb])
+        return _windows(action, cmd, workdir)
     unit = unit_path()
     if action == "install":
         unit.parent.mkdir(parents=True, exist_ok=True)

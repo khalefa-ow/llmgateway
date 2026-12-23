@@ -159,7 +159,7 @@ subscription does not offer (for example a GPT model on `sub/anthropic`) simply 
 # HTML of the latest calls from W&B Weave: request, response, cost, tokens, latency
 uv run llmgateway traces --limit 20 -o traces.html          # --project NAME to pick another project
 uv run llmgateway traces --port 4002 -q egypt -o hits.html    # search the traces of the gateway running on that port (or --url http://host:port)
-# or open http://127.0.0.1:4002/traces in a browser: a search form served by the gateway itself (enter the gateway key once)
+# or open http://127.0.0.1:4002/traces in a browser: a search form served by the gateway itself (no key needed from this machine)
 curl -H "Authorization: Bearer $LLMGATEWAY_API_KEY" 'http://127.0.0.1:4002/v1/admin/traces?q=kv+cache&since=2h'   # JSON; add &format=html for the page
 uv run llmgateway traces -q "kv cache" --model luna --since 2h --status succeeded -o hits.html   # query: words, model, status, time, --min-cost
 # Windows: prefer -o over `>` (PowerShell re-encodes redirected output); `serve --host 0.0.0.0` to reach a WSL gateway
@@ -324,7 +324,10 @@ server. Retries use the same model ID, so a dated snapshot must be requested
 explicitly. Both `sub/chatgpt/` and `sub/openai/` use the server's ChatGPT login. An unprefixed
 ID such as `gpt-5` can incur API charges using the server's credentials.
 
-By default, anyone with the gateway key can request any eligible model.
+**Keys:** callers on the same machine (127.0.0.1 / ::1) need no key. Other machines (`--host 0.0.0.0`) must
+send `Authorization: Bearer $LLMGATEWAY_API_KEY`, and `serve` refuses a non-local `--host` without that key.
+
+By default, anyone who may call the gateway can request any eligible model.
 To restrict access, pass `--model` once per allowed ID at startup.
 `GET /v1/models` lists only those explicit restrictions.
 
@@ -385,6 +388,14 @@ uv run llmgateway service status | stop | start | uninstall
 uv run llmgateway service print                    # show the unit/task without installing
 ```
 
-On Windows the same command registers a Task Scheduler task (starts at logon, restarts on failure) that runs
-`serve` from the directory you installed from. Put `LLMGATEWAY_API_KEY` and provider keys in `.env` there.
+On Windows the same command adds a per-user startup entry (`HKCU\...\Run`, **no Administrator rights needed**)
+that starts a **tray icon** at logon, and starts it now (needs `uv pip install -e ".[tray]"`). The tray runs
+`serve` hidden and controls it: click the icon to open trace search; right-click for Start / Stop / Restart,
+Open log (`.llmgateway/server.log`), Open folder and Quit. The icon is green when the gateway answers, amber
+while starting, red if it keeps crashing (it restarts a crashed server up to 5 times). `service stop | start`
+stop and start the tray; `uninstall` also removes the startup entry. Run `llmgateway tray` to get the icon
+without installing anything.
+
+`--base-dir` (default: the current directory) must hold your `llmgateway.yaml` and a `.env` with provider
+keys (plus `LLMGATEWAY_API_KEY` if `--host` lets other machines in); `install` refuses a missing or empty config.
 On Linux, `loginctl enable-linger $USER` keeps it running without a login session.

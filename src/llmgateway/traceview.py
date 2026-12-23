@@ -79,27 +79,56 @@ def fetch_calls(project: str, entity: str | None = None, limit: int = 20, keep=N
 
         client = weave.init(f"{entity}/{project}" if entity else project,
                             settings={"implicitly_patch_integrations": False})
-    requests, attempts, legacy = [], {}, []
-    # Weave stores op names as full references, so filter by name here. Scan a window big enough
-    # that the newest requests aren't pushed out by the child spans that share it.
-    window = client.get_calls(sort_by=[{"field": "started_at", "direction": "desc"}], limit=scan if keep else max(200, limit * 60))
+    # Two passes: Weave sorts metadata-only rows fast but takes ~45 s to sort rows that carry full
+    # prompts (Codex sends ~100 KB each), while fetching full calls by id is quick. So list the window
+    # light, then load content only for the calls that are shown (or searched), newest first.
+    sort = [{"field": "started_at", "direction": "desc"}]
+    window = list(client.get_calls(sort_by=sort, limit=scan if keep else max(200, limit * 60), columns=LIGHT_COLUMNS))
+    candidates, children = [], {}
     for call in window:
         op = str(call.op_name)
         if REQUEST_OP in op:
-            row = _row(call)
-            if len(requests) < limit and (keep is None or keep(row)):
-                requests.append(row)
+            candidates.append((call.id, False))
         elif ATTEMPT_OP in op:
-            row = _row(call)
-            if row["parent"]:
-                attempts.setdefault(row["parent"], []).append(row)
-            elif len(legacy) < limit and (keep is None or keep(row)):  # logged before traces existed: a lone span with everything in it
-                legacy.append({**row, "legacy": True})
-    requests += legacy[: max(0, limit - len(requests))]
-    requests.sort(key=lambda r: r["started_at"], reverse=True)
+            if call.parent_id:
+                children.setdefault(call.parent_id, []).append(call.id)
+            else:  # logged before traces existed: a lone span with everything in it
+                candidates.append((call.id, True))
+
+    requests: list[dict] = []
+    for start in range(0, len(candidates), BATCH):
+        if len(requests) >= limit:
+            break
+        batch = candidates[start:start + BATCH] if keep else candidates[start:start + limit - len(requests)]
+        full = _by_id(client, [cid for cid, _ in batch])
+        for cid, legacy in batch:
+            row = full.get(cid)
+            if row is not None and len(requests) < limit and (keep is None or keep(row)):
+                requests.append({**row, "legacy": True} if legacy else row)
+    attempt_ids = [aid for r in requests for aid in children.get(r["id"], [])]
+    attempts = _by_id(client, attempt_ids)
     for request in requests:
-        request["attempts"] = sorted(attempts.get(request["id"], []), key=lambda r: r["started_at"])
+        rows = [attempts[a] for a in children.get(request["id"], []) if a in attempts]
+        request["attempts"] = sorted(rows, key=lambda r: r["started_at"])
+    requests.sort(key=lambda r: r["started_at"], reverse=True)
     return requests[:limit]
+
+
+LIGHT_COLUMNS = ["op_name", "started_at", "ended_at", "parent_id", "display_name"]
+BATCH = 50
+
+
+def _by_id(client: Any, ids: list[str]) -> dict[str, dict]:
+    """Full rows for these call ids, fetched in batches (fast: no sort over full rows)."""
+
+    rows: dict[str, dict] = {}
+    for start in range(0, len(ids), BATCH):
+        chunk = ids[start:start + BATCH]
+        wanted = set(chunk)
+        for call in client.get_calls(filter={"call_ids": chunk}, limit=len(chunk)):
+            if call.id in wanted:
+                rows[call.id] = _row(call)
+    return rows
 
 
 def _pretty(value: Any) -> str:

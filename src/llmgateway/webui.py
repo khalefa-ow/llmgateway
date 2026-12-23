@@ -1,4 +1,5 @@
-"""The trace search page served by the gateway at ``/traces`` (static shell; data needs the gateway key)."""
+"""The trace search page served by the gateway at ``/traces`` (static shell; data needs the gateway key unless
+the browser is on the same machine)."""
 
 PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>llmgateway traces</title>
@@ -27,7 +28,7 @@ button{background:#1a73e8;color:#fff;border:0;border-radius:4px;padding:.45em 1.
 const f = document.getElementById("f"), key = document.getElementById("key"), out = document.getElementById("out"),
       settings = document.getElementById("settings"), status = document.getElementById("status");
 key.value = localStorage.getItem("llmgateway_key") || "";
-settings.open = !key.value;
+settings.open = false;
 // Fragment links in srcdoc can resolve against the parent /traces URL.
 out.addEventListener("load", () => {
   const doc = out.contentDocument;
@@ -40,21 +41,20 @@ out.addEventListener("load", () => {
 });
 f.addEventListener("submit", async (e) => {
   e.preventDefault();
-  const token = key.value.trim();
-  if (!token) { settings.open = true; key.focus(); return; }
+  const token = key.value.trim();  // not needed from this machine; asked for only after a 401
   const params = new URLSearchParams({format: "html"});
   for (const [k, v] of new FormData(f)) if (v) params.set(k, v);
   status.textContent = "searching...";
   try {
-    const r = await fetch("/v1/admin/traces?" + params, {headers: {Authorization: "Bearer " + token}});
+    const r = await fetch("/v1/admin/traces?" + params, token ? {headers: {Authorization: "Bearer " + token}} : {});
     const text = await r.text();
     if (r.status === 401) { settings.open = true; key.select(); }
-    if (!r.ok) { status.textContent = r.status === 401 ? "wrong gateway key" : "error " + r.status; out.srcdoc = ""; return; }
-    localStorage.setItem("llmgateway_key", token);
+    if (!r.ok) { status.textContent = r.status === 401 ? (token ? "wrong gateway key" : "enter the gateway key") : "error " + r.status; out.srcdoc = ""; return; }
+    if (token) localStorage.setItem("llmgateway_key", token);
     settings.open = false;
     out.srcdoc = text; status.textContent = "done";
   } catch (err) { status.textContent = "could not reach the gateway"; }
 });
-if (key.value) f.requestSubmit();
+f.requestSubmit();
 </script>
 """

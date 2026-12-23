@@ -175,3 +175,21 @@ def test_trace_search_page_is_served_without_key(gateway):
         assert page.status_code == 200 and "/v1/admin/traces" in page.text
     assert http.get("/v1/admin/traces", headers={"Authorization": ""}).status_code == 401
     assert http.post("/traces", headers={"Authorization": ""}).status_code == 401
+
+
+def test_local_callers_need_no_key(tmp_path):
+    tracer = Tracer(project_files={"local": tmp_path / "l.json"})
+    app = create_app(LLMClient(selector=None, tracer=tracer), ["m"], "k")
+    local = TestClient(app, client=("127.0.0.1", 50000))
+    remote = TestClient(app, client=("192.168.1.20", 50000))
+    assert local.get("/v1/models").status_code == 200  # no Authorization header
+    assert remote.get("/v1/models").status_code == 401
+    assert remote.get("/v1/models", headers={"Authorization": "Bearer k"}).status_code == 200
+
+    keyless = create_app(LLMClient(selector=None, tracer=tracer), ["m"], None)
+    assert TestClient(keyless, client=("::1", 50000)).get("/v1/models").status_code == 200
+    assert TestClient(keyless, client=("10.0.0.5", 50000)).get("/v1/models").status_code == 401
+    strict = create_app(LLMClient(selector=None, tracer=tracer), ["m"], "k", local_without_key=False)
+    assert TestClient(strict, client=("127.0.0.1", 50000)).get("/v1/models").status_code == 401
+    with pytest.raises(ValueError):
+        create_app(LLMClient(selector=None, tracer=tracer), None, None, local_without_key=False)

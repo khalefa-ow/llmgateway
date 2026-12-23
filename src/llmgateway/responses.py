@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import secrets
 
 from fastapi import FastAPI, Request
@@ -10,6 +11,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingRes
 from llmgateway.client import LLMClient, TransportResult, parse_subscription
 from llmgateway.selector import NoOfferError
 from llmgateway.webui import PAGE
+
+log = logging.getLogger("llmgateway.responses")
 
 # Never forward arbitrary client kwargs to LiteLLM (credentials, base URL, etc.).
 TRACE_HEADER = "x-trace-"  # header prefix for per-call trace tags; Starlette lowercases names
@@ -77,6 +80,8 @@ async def stream(client, kwargs):
             for data in events if result.cached else events[-1:]:
                 await queue.put(data)
         except Exception as exc:
+            if not isinstance(exc, NoOfferError):
+                log.exception("streamed request for %s failed", kwargs.get("model"))
             message = "No eligible route" if isinstance(exc, NoOfferError) else "Gateway request failed"
             await queue.put(json.dumps({"type": "error", "code": "server_error", "message": message}))
         finally:
@@ -90,8 +95,18 @@ async def stream(client, kwargs):
         task.cancel()
 
 
-def create_app(client: LLMClient, models: list[str] | None, key: str) -> FastAPI:
-    if not key:
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
+def is_local(host: str | None) -> bool:
+    return bool(host) and (host in LOOPBACK or host.startswith("127.") or host.startswith("::ffff:127."))
+
+
+def create_app(client: LLMClient, models: list[str] | None, key: str | None, local_without_key: bool = True) -> FastAPI:
+    """``key`` guards every data call; callers on this machine skip it when ``local_without_key`` is set.
+    With no key at all only this machine may call."""
+
+    if not key and not local_without_key:
         raise ValueError("Missing gateway key")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -99,8 +114,10 @@ def create_app(client: LLMClient, models: list[str] | None, key: str) -> FastAPI
     async def authenticate(request: Request, call_next):
         if request.method == "GET" and request.url.path in ("/", "/traces"):  # static page; data calls need the key
             return HTMLResponse(PAGE)
-        if not secrets.compare_digest(request.headers.get("authorization", "").encode(),
-                                      f"Bearer {key}".encode()):
+        if local_without_key and is_local(request.client.host if request.client else None):
+            return await call_next(request)
+        if not key or not secrets.compare_digest(request.headers.get("authorization", "").encode(),
+                                                 f"Bearer {key}".encode()):
             return error("Invalid gateway key", 401)
         return await call_next(request)
 
@@ -202,6 +219,7 @@ def create_app(client: LLMClient, models: list[str] | None, key: str) -> FastAPI
         except NoOfferError:
             return error("No eligible route", 400)
         except Exception:
+            log.exception("quote for %s failed", model)
             return error("Gateway request failed", 502)
         offers = [r.offer for r in ranked if target in {
             r.offer.model_id, r.offer.litellm_model, r.offer.model_id.rsplit("/", 1)[-1]
@@ -217,6 +235,7 @@ def create_app(client: LLMClient, models: list[str] | None, key: str) -> FastAPI
         except NoOfferError:
             return error("No eligible route", 400)
         except Exception:
+            log.exception("request for %s failed", model)
             return error("Gateway request failed", 502)
 
     return app
