@@ -1,0 +1,354 @@
+"""``llmgateway quote MODEL`` — list routes for a model, cheapest first."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import html
+from dataclasses import replace
+from pathlib import Path
+
+from llmgateway.catalog import JsonFetcher
+from llmgateway.selector import DEFAULT_PROVIDERS, NoOfferError, RouteSelector, SelectionPolicy
+
+
+def load_env_file(path: str | Path) -> int:
+    """Load KEY=VALUE lines into os.environ without overriding existing variables."""
+
+    file = Path(path)
+    if not file.is_file():
+        return 0
+    loaded = 0
+    for line in file.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.removeprefix("export ").split("=", 1)
+        key, value = key.strip(), value.strip().strip("\"'")
+        if value and key not in os.environ:
+            os.environ[key] = value
+            loaded += 1
+    return loaded
+
+
+def _utf8_stdio() -> None:
+    """Windows pipes/redirects default to the ANSI code page (cp1252), which can't encode prompts or "…"."""
+
+    for stream in (sys.stdout, sys.stderr):
+        if (getattr(stream, "encoding", "") or "").lower().replace("-", "") != "utf8" and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
+def gateway_url(url: str | None, port: int | None) -> str | None:
+    """Base URL of a running gateway: --url as given, or --port on this machine."""
+
+    if url:
+        return url.rstrip("/")
+    return f"http://127.0.0.1:{port}" if port else None
+
+
+def gateway_request(base: str, path: str, body: dict | None = None, raw: bool = False):
+    """Call a running gateway's admin API with $LLMGATEWAY_API_KEY."""
+
+    import urllib.request
+
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(
+        base + path, data=data, method="PUT" if data else "GET",
+        headers={"Authorization": f"Bearer {os.getenv('LLMGATEWAY_API_KEY', '')}",
+                 "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        text = resp.read().decode("utf-8")
+        return text if raw else json.loads(text)
+
+
+def main(argv: list[str] | None = None) -> int:
+    _utf8_stdio()
+    parser = argparse.ArgumentParser(prog="llmgateway")
+    sub = parser.add_subparsers(dest="command", required=True)
+    quote = sub.add_parser("quote", help="rank routes for a model by estimated cost")
+    quote.add_argument("model", help="model name, or a regular expression with --regex")
+    quote.add_argument("--regex", action="store_true", help="MODEL is a case-insensitive regex searched in model ids")
+    quote.add_argument("--all", action="store_true", help="no filters: every provider, host, quantization, variant, key")
+    quote.add_argument("--limit", type=int, default=0, help="show only the N cheapest (per group with --group-by-quant)")
+    quote.add_argument("--group-by-quant", action="store_true", help="one section per quantization, cheapest group first")
+    quote.add_argument("--input-tokens", type=int, default=1000)
+    quote.add_argument("--output-tokens", type=int, default=200)
+    quote.add_argument(
+        "--providers", default=",".join(DEFAULT_PROVIDERS), help="comma list, or 'all'"
+    )
+    quote.add_argument("--ignore-credentials", action="store_true", help="include routes without API keys")
+    quote.add_argument("--allow-quantized", action="store_true", help="include fp4/int4/fp6/int8 endpoints")
+    quote.add_argument("--allow-variant", action="append", default=[], help="e.g. free, batch")
+    quote.add_argument("--refresh", action="store_true", help="bypass the catalog TTL cache")
+    quote.add_argument("--show-rejected", action="store_true")
+    quote.add_argument("--json", action="store_true")
+    quote.add_argument("--env-file", default=".env", help="loaded if present; never overrides the environment")
+    proxy = sub.add_parser("proxy", help="run the bundled LiteLLM proxy for Claude/Codex subscriptions")
+    proxy.add_argument("--host", default="127.0.0.1")
+    proxy.add_argument("--port", type=int, default=4000)
+    proxy.add_argument("--config", default=".llmgateway/litellm_proxy.yaml", help="where to write the proxy config")
+    proxy.add_argument("--write-config-only", action="store_true", help="write the config and exit")
+    proxy.add_argument("--env-file", default=".env", help="loaded if present; never overrides the environment")
+    serve = sub.add_parser("serve", help="serve the Responses API on localhost")
+    serve.add_argument("--model", action="append", help="optionally restrict requested model IDs (repeatable)")
+    serve.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to reach it from Windows/other machines")
+    serve.add_argument("--port", type=int, default=4001)
+    serve.add_argument("--config")
+    serve.add_argument("--env-file", default=".env")
+    service = sub.add_parser("service", help="run `serve` in the background: systemd (Linux) or Task Scheduler (Windows)")
+    service.add_argument("action", choices=["install", "uninstall", "start", "stop", "status", "print"])
+    service.add_argument("--port", type=int, default=4001)
+    service.add_argument("--host", default="127.0.0.1")
+    service.add_argument("--config", default="llmgateway.yaml")
+    service.add_argument("--env-file", default=".env", help="holds LLMGATEWAY_API_KEY and provider keys")
+    trace_last = sub.add_parser("trace-last", help="show the most recent traced run")
+    trace_last.add_argument("--config", default="llmgateway.example.yaml")
+    trace_last.add_argument("--json", action="store_true")
+    trace_last.add_argument("--content", action="store_true", help="print the latest input and output")
+    trace_last.add_argument("--html", action="store_true", help="render the latest input and output as HTML")
+    trace_last.add_argument("--env-file", default=".env")
+    project = sub.add_parser("project", help="switch the W&B/Weave project new traces go to (no restart)")
+    project.add_argument("name", nargs="?", help='e.g. "compiling LLM"; omit to show the current one')
+    project.add_argument("--scope", choices=["global", "local"], default="global",
+                         help="global: one user-level setting shared by every gateway; "
+                              "local: this directory only, overrides global (default: global)")
+    project.add_argument("--reset", action="store_true", help="clear the project chosen in --scope")
+    project.add_argument("--config", default="llmgateway.example.yaml")
+    project.add_argument("--url", help="instead of the shared file, call a running gateway, e.g. http://127.0.0.1:4001 "
+                                       "(uses LLMGATEWAY_API_KEY)")
+    project.add_argument("--port", type=int, help="shortcut for --url http://127.0.0.1:PORT")
+    project.add_argument("--env-file", default=".env")
+    traces = sub.add_parser("traces", help="render calls stored in W&B Weave as HTML (request, response, cost)")
+    traces.add_argument("--project", help="default: the active project, else the config's weave project")
+    traces.add_argument("--url", help="ask the gateway running here which project it traces to, "
+                                      "e.g. http://127.0.0.1:4002 (needs LLMGATEWAY_API_KEY)")
+    traces.add_argument("--port", type=int, help="shortcut for --url http://127.0.0.1:PORT")
+    traces.add_argument("--entity")
+    traces.add_argument("--limit", type=int, default=20)
+    traces.add_argument("--search", "-q", help="only requests whose prompt/response/model contains these words")
+    traces.add_argument("--model", help="only requests whose model name contains this")
+    traces.add_argument("--status", help="only this status, e.g. succeeded or failed")
+    traces.add_argument("--since", help="only newer than 30m / 2h / 7d, or an ISO date")
+    traces.add_argument("--min-cost", type=float, help="only requests costing at least this many dollars")
+    traces.add_argument("--scan", type=int, default=3000, help="recent calls to search through when filtering")
+    traces.add_argument("--output", "-o", help="write HTML here instead of stdout")
+    traces.add_argument("--config", default="llmgateway.example.yaml")
+    traces.add_argument("--env-file", default=".env")
+    args = parser.parse_args(argv)
+    if args.command == "service":
+        from llmgateway import service as svc
+
+        cmd = svc.serve_command(args.port, args.host, args.config, args.env_file)
+        if args.action == "print":
+            print(svc.windows_task_xml(cmd, Path.cwd()) if os.name == "nt" else svc.systemd_unit(cmd, Path.cwd()))
+            return 0
+        if args.action == "install" and not (os.getenv("LLMGATEWAY_API_KEY") or Path(args.env_file).is_file()):
+            print(f"error: put LLMGATEWAY_API_KEY in {args.env_file} first (the service reads it from there)",
+                  file=sys.stderr)
+            return 2
+        return svc.manage(args.action, cmd, Path.cwd())
+    load_env_file(args.env_file)
+
+    if args.command in {"project", "traces"}:
+        from llmgateway.config import load_config, project_files
+
+        config = load_config(args.config) if args.config and Path(args.config).is_file() else {}
+        trace_cfg = config.get("trace") or {}
+        files = {scope: Path(path).expanduser() for scope, path in project_files(trace_cfg).items()}
+        weave_cfg = trace_cfg.get("weave")
+        weave_cfg = weave_cfg if isinstance(weave_cfg, dict) else {}
+
+        def saved(scope: str) -> str | None:
+            try:
+                return json.loads(files[scope].read_text(encoding="utf-8"))["project"]
+            except (OSError, ValueError, KeyError):
+                return None
+
+        def active_project() -> str | None:
+            return saved("local") or saved("global")
+
+        if args.command == "project":
+            from llmgateway.tracing import normalize_project
+
+            base = gateway_url(args.url, args.port)
+            if base:
+                body = None if args.name is None and not args.reset else {
+                    "project": None if args.reset else args.name, "scope": args.scope}
+                print(json.dumps(gateway_request(base, "/v1/admin/project", body)))
+                return 0
+            target = files[args.scope]
+            if args.reset:
+                target.unlink(missing_ok=True)
+            elif args.name:
+                try:
+                    name = normalize_project(args.name)
+                except ValueError as exc:
+                    print(f"error: {exc}", file=sys.stderr)
+                    return 2
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(json.dumps({"project": name}), encoding="utf-8")
+            print(active_project() or f"(config default: {weave_cfg.get('project', 'llmgateway')})")
+            for scope in ("local", "global"):
+                print(f"  {scope:<6} {saved(scope) or '-'}  ({files[scope]})", file=sys.stderr)
+            return 0
+
+        from llmgateway.traceview import fetch_calls, render
+
+        base = gateway_url(args.url, args.port)
+        if base:  # let the running gateway search its own traces (with its own W&B login)
+            from urllib.parse import urlencode
+
+            query = {"format": "html", "limit": args.limit, "scan": args.scan, "q": args.search,
+                     "model": args.model, "status": args.status, "since": args.since, "min_cost": args.min_cost}
+            try:
+                page = gateway_request(base, "/v1/admin/traces?" + urlencode(
+                    {k: v for k, v in query.items() if v is not None}), raw=True)
+            except OSError as exc:
+                print(f"error: could not search the gateway at {base}: {exc}", file=sys.stderr)
+                return 1
+            if args.output:
+                Path(args.output).write_text(page, encoding="utf-8")
+                print(f"wrote {args.output}", file=sys.stderr)
+            else:
+                print(page)
+            return 0
+        name = args.project or active_project() or weave_cfg.get("project", "llmgateway")
+        from llmgateway.traceview import matcher
+
+        try:
+            keep = matcher(args.search, args.model, args.status, args.since, args.min_cost)
+        except ValueError as exc:
+            print(f"error: bad --since: {exc}", file=sys.stderr)
+            return 2
+        rows = fetch_calls(name, args.entity or weave_cfg.get("entity"), args.limit, keep, args.scan)
+        if keep:
+            print(f"{len(rows)} matching request(s)", file=sys.stderr)
+        page = render(name, rows)
+        if args.output:
+            Path(args.output).write_text(page, encoding="utf-8")
+            print(f"wrote {args.output}", file=sys.stderr)
+        else:
+            print(page)
+        return 0
+
+    if args.command == "trace-last":
+        from llmgateway.config import load_config
+
+        config = load_config(args.config) if args.config else {}
+        path = Path((config.get("trace") or {}).get("path", ".llmgateway/traces.jsonl")).expanduser()
+        if not path.is_file():
+            print(f"trace file not found: {path}", file=sys.stderr)
+            return 1
+        records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        if not records:
+            print(f"no traces in {path}", file=sys.stderr)
+            return 1
+        run_id = records[-1].get("run_id")
+        latest = [record for record in records if record.get("run_id") == run_id]
+        if args.html:
+            record = latest[-1]
+            input_text = html.escape(json.dumps(record.get("input"), indent=2, ensure_ascii=False))
+            output_text = html.escape(str(record.get("output") or ""))
+            print(f"<!doctype html><meta charset='utf-8'><title>llmgateway trace</title>"
+                  f"<h1>Latest llmgateway trace</h1><h2>Input</h2><pre>{input_text}</pre>"
+                  f"<h2>Output</h2><pre>{output_text}</pre>")
+        elif args.content:
+            record = latest[-1]
+            print(json.dumps({"input": record.get("input"), "output": record.get("output")}, indent=2))
+        elif args.json:
+            print(json.dumps(latest, indent=2))
+        else:
+            print(json.dumps(latest[-1], indent=2))
+        return 0
+
+    if args.command == "serve":
+        from llmgateway.config import build_client
+
+        key = os.getenv("LLMGATEWAY_API_KEY")
+        if not key:
+            parser.error("set LLMGATEWAY_API_KEY")
+        try:
+            import uvicorn
+            from llmgateway.responses import create_app
+        except ImportError as exc:
+            parser.error(f"install llmgateway[server] ({exc})")
+        client = build_client(args.config or {}, env_file=None)
+        shown = "localhost" if args.host in {"0.0.0.0", "::"} else args.host
+        print(f"gateway:      http://{shown}:{args.port}/v1\ntrace search: http://{shown}:{args.port}/traces",
+              file=sys.stderr)
+        uvicorn.run(create_app(client, args.model, key), host=args.host, port=args.port)
+        return 0
+
+    if args.command == "proxy":
+        from llmgateway.proxy import run_proxy
+
+        try:
+            return run_proxy(args.host, args.port, args.config, write_only=args.write_config_only)
+        except RuntimeError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+
+    policy = SelectionPolicy(
+        providers=None if args.providers == "all" else tuple(p.strip() for p in args.providers.split(",")),
+        require_credentials=not args.ignore_credentials,
+        excluded_quantizations=frozenset() if args.allow_quantized else SelectionPolicy().excluded_quantizations,
+        allowed_variants=frozenset(args.allow_variant),
+        input_tokens=args.input_tokens,
+        output_tokens=args.output_tokens,
+    )
+    if args.all:
+        policy = replace(
+            policy, providers=None, require_credentials=False,
+            excluded_quantizations=frozenset(), allow_any_variant=True,
+        )
+    fetcher = JsonFetcher(ttl_seconds=0 if args.refresh else 24 * 3600)
+    selector = RouteSelector(policy=policy, fetcher=fetcher)
+    accepted, rejected = selector.candidates(args.model, regex=args.regex)
+    groups: dict[str, list] = {}
+    for item in accepted:  # accepted is already cheapest-first, so groups keep that order
+        groups.setdefault(item.offer.quantization or "none/unknown", []).append(item)
+    if args.group_by_quant:
+        groups = {name: items[: args.limit] if args.limit else items for name, items in groups.items()}
+        accepted = [item for items in groups.values() for item in items]
+    elif args.limit:
+        accepted = accepted[: args.limit]
+
+    if args.json:
+        print(json.dumps({
+            "model": args.model,
+            **({"groups": {n: [{**r.offer.to_dict(), "estimated_cost": r.estimated_cost} for r in i]
+                           for n, i in groups.items()}} if args.group_by_quant else {}),
+            "offers": [{**r.offer.to_dict(), "estimated_cost": r.estimated_cost} for r in accepted],
+            "rejected": [{**o.to_dict(), "reason": why} for o, why in rejected] if args.show_rejected else [],
+        }, indent=2))
+        return 0 if accepted else 1
+
+    def row(offer, cost: str, note: str = "") -> str:
+        return (
+            f"{cost:>12}  {offer.input_cost_per_token * 1e6:>8.3f}  {offer.output_cost_per_token * 1e6:>8.3f}"
+            f"  {(offer.quantization or '-'):<8} {offer.route:<10} {offer.provider:<24} {offer.model_id} {note}"
+        )
+
+    print(f"{'est. $/call':>12}  {'in $/M':>8}  {'out $/M':>8}  {'quant':<8} {'route':<10} {'provider':<24} model")
+    if args.group_by_quant:
+        for name, items in groups.items():
+            print(f"\n== quantization: {name} ({len(items)} shown, cheapest ${items[0].estimated_cost:.6f}/call)")
+            for item in items:
+                print(row(item.offer, f"{item.estimated_cost:.6f}"))
+    else:
+        for item in accepted:
+            print(row(item.offer, f"{item.estimated_cost:.6f}"))
+    if args.show_rejected:
+        for offer, why in rejected:
+            print(row(offer, "-", f"[{why}]"))
+    if not accepted:
+        print(f"\n{NoOfferError(args.model, rejected)}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

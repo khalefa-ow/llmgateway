@@ -1,0 +1,390 @@
+# llmgateway
+
+Call any LLM through its **cheapest available route**: OpenRouter endpoints, direct
+OpenAI / Anthropic / DeepSeek (and other LiteLLM providers), or Claude and Codex subscriptions, with metadata-only **tracing** and
+an opt-in **response cache**. Depends on `litellm` (live calls) and `pyyaml`.
+
+For coding agents, see [Codex CLI](#codex-cli) and [Claude Code](#claude-code).
+
+## Install (from another project)
+
+```bash
+uv add "llmgateway @ git+https://github.com/khalefa-ow/llmgateway"
+# or, locally:
+uv add --editable /path/to/llmgateway
+```
+
+## Quote prices
+
+```bash
+uv run llmgateway quote deepseek-chat                 # routes you have API keys for, cheapest first
+uv run llmgateway quote claude-sonnet-4.5 --ignore-credentials --show-rejected
+uv run llmgateway quote gpt-4o-mini --providers all --input-tokens 2000 --output-tokens 50 --json
+uv run llmgateway quote 'deepseek.*(chat|v3)' --regex --all --limit 10   # regex over model ids
+uv run llmgateway quote deepseek-chat --all                              # no filters at all
+uv run llmgateway quote deepseek-chat --providers all --allow-quantized
+uv run llmgateway quote '^deepseek' --regex --group-by-quant --limit 3    # cheapest 3 per quantization
+```
+
+Request a quantization in the model name with `@`: `deepseek-chat@fp8`, or several, `deepseek-chat@fp8,bf16`.
+Only routes with that quantization match, and it overrides the default exclusion of fp4/int4/fp6/int8
+(so `@fp4` opts in to fp4). Without `@`, behavior is unchanged. It works in `client.complete(...)` too.
+Routes that don't state a quantization (e.g. direct APIs) don't match when `@` is used.
+
+`--regex` treats MODEL as a case-insensitive regular expression searched in model ids and
+canonical keys. For OpenRouter it fetches endpoints for at most 40 models (cheapest listings first;
+`OpenRouterSource(max_regex_models=...)`). `--all` disables provider, quantization, variant and
+credential filters. A `.env` in the current directory is loaded unless `--env-file` is given;
+existing environment variables win.
+
+## Call the cheapest route
+
+```python
+from llmgateway import LLMClient, ResponseCache, Tracer, JsonlTraceSink
+
+client = LLMClient(
+    cache=ResponseCache("~/.cache/myproject/llm.sqlite"),   # optional
+    tracer=Tracer(JsonlTraceSink("results/traces.jsonl")),  # optional
+    max_attempts=3,                                         # fall back to next-cheapest on error
+)
+result = client.complete("deepseek-chat", [{"role": "user", "content": "Hello"}], temperature=0)
+# pin a quantization with @ (see "Quote prices"): client.complete("deepseek-chat@fp8", ...)
+print(result.content, result.offer.label, result.priced_cost, result.cached)
+print(client.tracer.summary())
+```
+
+`policy={...}` per call (or `RouteSelector(policy=SelectionPolicy(...))`) controls:
+`providers` (default `openrouter, openai, anthropic, deepseek`; `None` = all),
+`require_credentials`, `excluded_quantizations` (default `fp4, int4, fp6, int8`),
+`allowed_variants` (e.g. `{"free"}`), `excluded_providers`, `min_context_length`, and the
+workload shape `input_tokens` / `output_tokens` used for ranking.
+
+## How it works
+
+- **Prices**: OpenRouter's public models + per-endpoint API; direct prices from LiteLLM's
+  `model_prices_and_context_window.json` (providers publish no pricing API). Catalogs are cached
+  for 24 h under `$LLMGATEWAY_CACHE_DIR` (default `~/.cache/llmgateway`); a stale copy is used offline.
+  Add negotiated/private prices with `StaticPriceSource`.
+- **Name matching**: `claude-sonnet-4.5`, `anthropic/claude-sonnet-4.5` and
+  `claude-sonnet-4-5-20250929` share a canonical key. A dated name only matches that snapshot.
+- **OpenRouter pinning**: calls are pinned to the exact endpoint quoted
+  (`provider.order=[tag], allow_fallbacks=false`) with `data_collection=deny`.
+- **Traces**: one JSON line per attempt (incl. cache hits and failures): route, provider, model id,
+  quoted prices, tokens, priced and reported cost, latency, status, error type, prompt SHA-256.
+  Prompt/response text and credentials are never written.
+- **Cache**: SQLite keyed by SHA-256 of (route identity, messages, params). `cache_scope="model"`
+  lets hits survive a change of cheapest route. It stores responses — don't enable it for data
+  that must not persist on disk.
+
+Prices are catalog estimates; the trace's `reported_cost` (when the provider returns one) is the
+authoritative billed amount.
+
+### Print cost and log to Weights & Biases
+
+```python
+from llmgateway import PrintTraceSink, WandbTraceSink   # uv add "llmgateway[wandb]"
+client = LLMClient(tracer=Tracer(PrintTraceSink(), WandbTraceSink(project="myproject")))
+```
+
+`PrintTraceSink` prints each call to stderr: route, tokens, cost (reported, else priced), running total.
+Pass `show_content=True` to also print the request messages and response text (off by default, since
+prompts can be sensitive). In YAML: `print_cost: content`.
+`WandbTraceSink` logs the same metadata (cost, tokens, latency, route; never prompt/response text) to
+W&B; set `WANDB_API_KEY`, or `WANDB_MODE=offline`. In YAML: `trace: {print_cost: true, wandb: true}`.
+Run files are written to `.llmgateway/wandb` by default; override with `WandbTraceSink(dir=...)`, YAML `wandb: {dir: ...}`, or `WANDB_DIR`.
+
+**Tag and name each call.** Per-call tags go in every trace. In Weave they are call attributes you can filter
+on, and the `name` tag replaces the default call name `llmgateway.call`:
+
+```python
+client.complete("gpt-4o-mini", messages, tags={"name": "summarize", "user": "u1"})
+```
+
+Through `llmgateway serve`, send the tags as a `"trace": {...}` object in the request body, or as
+`X-Trace-<key>: <value>` headers for clients that cannot add body fields (such as Codex).
+If both set the same key, the body value is used. To name calls from a different tag, set
+`trace: {weave: {name_tag: task}}`.
+
+## TODO
+
+- [ ] **Try the Claude subscription proxy end to end:** `export LITELLM_MASTER_KEY=...`,
+  `CLAUDE_CODE_OAUTH_TOKEN=...`, then `client.complete("sub/anthropic/claude-sonnet-4.5", ...)`
+  (auto-starts the proxy, see above). The `sub/` routing, proxy auto-start and header handling are
+  covered by offline tests only; no real subscription call has been made yet.
+
+## Try everything
+
+```bash
+uv run python examples/tracing.py                          # tracing from config: JSONL + cost + summary (offline)
+uv run python examples/tracing.py --real                   # same, via llmgateway.yaml (W&B/Weave if enabled)
+uv run python examples/try_all.py                          # offline: ranking, fallback, cache, trace, YAML
+uv run python examples/try_all.py --online                 # + real price quote (network, no keys)
+uv run python examples/try_all.py --live    # + one real call (needs a provider key)
+```
+
+## Tests
+
+```bash
+uv run --extra dev pytest   # offline, no keys needed
+```
+
+## YAML configuration
+
+Copy [llmgateway.example.yaml](llmgateway.example.yaml) and load it:
+
+```python
+from llmgateway import build_client
+client = build_client("llmgateway.yaml")
+```
+
+Sections: `policy_file` / `policy` (route filters and ranking workload), `client`, `cache`, `trace`, `catalog`.
+Unknown keys are rejected, and credentials in the file are refused; use provider environment
+variables instead.
+
+### Routing policy file
+
+The default routing policy lives in [policy.yaml](policy.yaml) and is loaded with `policy_file: policy.yaml`
+in the main config (relative to that config file). Keys under an inline `policy:` section override it.
+
+`providers` may include subscription entries: `sub/openai` (alias `sub/chatgpt`) for the ChatGPT/Codex
+subscription, `sub/anthropic` for the Claude subscription, or `sub` for both. For a plain model name such as
+`gpt-5.6-luna`, subscription routes are quoted at $0 and tried first; the paid providers listed after them
+are fallbacks, up to `client.max_attempts`. Remove the `sub/...` entries to never use a subscription. A model a
+subscription does not offer (for example a GPT model on `sub/anthropic`) simply skips that entry. Explicit
+`sub/<provider>/<model>` names still pin one subscription.
+
+## Trace viewer and project switching
+
+```bash
+# HTML of the latest calls from W&B Weave: request, response, cost, tokens, latency
+uv run llmgateway traces --limit 20 -o traces.html          # --project NAME to pick another project
+uv run llmgateway traces --port 4002 -q egypt -o hits.html    # search the traces of the gateway running on that port (or --url http://host:port)
+# or open http://127.0.0.1:4002/traces in a browser: a search form served by the gateway itself (enter the gateway key once)
+curl -H "Authorization: Bearer $LLMGATEWAY_API_KEY" 'http://127.0.0.1:4002/v1/admin/traces?q=kv+cache&since=2h'   # JSON; add &format=html for the page
+uv run llmgateway traces -q "kv cache" --model luna --since 2h --status succeeded -o hits.html   # query: words, model, status, time, --min-cost
+# Windows: prefer -o over `>` (PowerShell re-encodes redirected output); `serve --host 0.0.0.0` to reach a WSL gateway
+
+# send NEW traces to another W&B/Weave project, no gateway restart (a separator for your work)
+uv run llmgateway project "compiling LLM"                   # shared file; the gateway picks it up on the next call
+uv run llmgateway project                                   # show the active project
+uv run llmgateway project --reset                           # back to the config's project
+uv run llmgateway project "compiling LLM" --url http://127.0.0.1:4001   # via the running gateway
+```
+
+Scopes: `--scope global` (default) is one user-level setting, `~/.config/llmgateway/project.json`, shared by
+every gateway and directory. `--scope local` writes `.llmgateway/project.json` in the current directory and
+overrides global for a gateway started from that directory; `--reset --scope local` falls back to global.
+`uv run llmgateway project` prints the active project, and each scope's value on stderr.
+
+```bash
+uv run llmgateway project "compiling LLM"                  # global
+uv run llmgateway project "scratch" --scope local          # this directory only, wins over global
+uv run llmgateway project --reset --scope local            # drop the local override
+```
+
+Another application can call the gateway directly (same `Authorization: Bearer $LLMGATEWAY_API_KEY`):
+`PUT /v1/admin/project` with `{"project": "compiling LLM", "scope": "global"}` (`scope` defaults to global;
+`"project": null` clears that scope), and `GET /v1/admin/project` to read the project in effect.
+Files can be moved with `trace.project_file` (global; or `LLMGATEWAY_PROJECT_FILE`) and `trace.local_project_file`.
+Choices survive restarts. Project names are 1-128 characters without `/ \ # ? % :`.
+`traces` shows request/response text only when `trace.weave.content: true`.
+
+## Claude subscription via LiteLLM proxy
+
+Follows [LiteLLM's guide](https://docs.litellm.ai/docs/tutorials/claude_code_max_subscription).
+The proxy is bundled: `uv run llmgateway proxy` writes the config (`anthropic/*`) and runs it.
+
+```bash
+uv add "llmgateway[proxy]"                      # litellm[proxy] >= 1.81.14
+export LITELLM_MASTER_KEY=sk-admin-...          # choose one
+uv run llmgateway proxy --port 4000                    # no database needed
+```
+
+Without a database the master key is the gateway key (use it as `LITELLM_PROXY_API_KEY`). For the
+dashboard, virtual keys and spend logs, LiteLLM needs PostgreSQL: set `DATABASE_URL` and the
+config picks it up (no SQLite option: LiteLLM's schema is Postgres-only).
+
+With a database, create a virtual key allowing `anthropic/*` at `http://localhost:4000/ui`. Then:
+
+```bash
+export LITELLM_PROXY_API_KEY=sk-...            # LiteLLM virtual key
+export CLAUDE_CODE_OAUTH_TOKEN=...             # subscription token, e.g. from `claude setup-token`
+```
+
+Per call, a model named `sub/anthropic/<model>` always goes through the subscription proxy (needs
+`LITELLM_PROXY_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN`; URL from `LITELLM_PROXY_URL`, default
+`http://localhost:4000`), with no API key or `subscription:` config required. If nothing answers at a
+local URL, the proxy is **started automatically** (needs `llmgateway[proxy]`; `LITELLM_MASTER_KEY`, or
+else `LITELLM_PROXY_API_KEY`, is its master key; log in `.llmgateway/proxy.log`) and stopped when your
+Python process exits. Remote URLs are never auto-started:
+
+```python
+client.complete("sub/anthropic/claude-sonnet-4.5", [{"role": "user", "content": "Hello"}])
+```
+
+To send every direct Anthropic route through the proxy instead, enable it in the YAML config:
+
+```yaml
+subscription: {enabled: true, base_url: "http://localhost:4000"}
+```
+
+For interactive use, see [Claude Code](#claude-code). From Python: `LiteLLMTransport(subscription=SubscriptionProxy("http://localhost:4000"))`.
+The proxy is also inferred from `LITELLM_PROXY_URL`. Direct Anthropic routes (chosen by the model name) then go through the proxy (`x-litellm-api-key` + `Authorization: Bearer`
+OAuth token) and no `ANTHROPIC_API_KEY` is needed. Other routes are unchanged. LiteLLM reports
+cost at API list prices even though Anthropic bills the subscription.
+
+## Codex subscription
+
+Use a ChatGPT plan that includes Codex through LiteLLM's native `chatgpt/` provider. Install the
+required OAuth support and sign in once from an interactive terminal:
+
+```bash
+uv add "llmgateway[codex]"
+uv run python -c "from litellm.llms.chatgpt.authenticator import Authenticator; Authenticator().get_access_token()"
+```
+
+The login is stored by LiteLLM under `~/.config/litellm/chatgpt/auth.json` and refreshed there.
+Then pin a call to the subscription route; no `OPENAI_API_KEY` is used, and its quoted cost is zero:
+
+```python
+client.complete("sub/chatgpt/gpt-6-luna", [{"role": "user", "content": "Hello"}])
+```
+
+Use a model available to your ChatGPT plan. For a shared local gateway, `uv run llmgateway proxy` now also
+generates `gpt-* -> chatgpt/gpt-*` and `codex-* -> chatgpt/codex-*` mappings. Sign in on the proxy
+host before starting it; the proxy cannot perform the interactive device login itself. All gateway
+users share that host login. ChatGPT subscription calls use the Responses API internally, while
+`LLMClient.complete` uses LiteLLM's Chat Completions bridge.
+
+## Coding agent setup
+
+Run these Bash examples from the repository root with `uv`, `openssl`, `curl`, and the
+CLI you want to use installed. Use a separate terminal for each agent. Keep each
+agent and its server in the same shell so they share the generated key.
+
+| CLI | Start command | Client base URL | Request path |
+| --- | --- | --- | --- |
+| [Codex CLI](#codex-cli) | `uv run llmgateway serve` | `http://127.0.0.1:4001/v1` | `/v1/responses` |
+| [Claude Code](#claude-code) | `uv run llmgateway proxy` | `http://127.0.0.1:4000` | `/v1/messages` |
+
+Codex uses the native gateway's routing, tracing and optional cache. Claude Code
+uses the bundled LiteLLM proxy and bypasses those native features. The two
+servers can run together. Install their dependencies once from this checkout.
+
+```bash
+uv sync --extra server --extra codex --extra proxy
+```
+
+### Codex CLI
+
+**1. Sign in and start the server.** For a ChatGPT subscription, use a model in the catalog that your plan supports.
+The following example uses `gpt-6-luna` (`gpt-5` is no longer served and fails with `NotFoundError`). Run the login command once on the server.
+
+```bash
+
+
+uv run python -c "from litellm.llms.chatgpt.authenticator import Authenticator; Authenticator().get_access_token()"
+export LLMGATEWAY_API_KEY="$(openssl rand -hex 32)"
+uv run llmgateway serve --config llmgateway.example.yaml &
+gateway_pid=$!
+```
+
+**2. Configure the [Codex profile](https://developers.openai.com/codex/config-advanced/#profiles).** Save the following as `~/.codex/gateway.config.toml` for Codex CLI 0.163.0.
+Keep the key out of version control. Remove any legacy `[profiles.gateway]` table
+you added for this profile from the main Codex config before using the file.
+
+```toml
+model_provider = "llmgateway"
+model = "sub/openai/gpt-6-luna"
+
+[model_providers.llmgateway]
+name = "Local gateway"
+base_url = "http://127.0.0.1:4001/v1"
+env_key = "LLMGATEWAY_API_KEY"
+wire_api = "responses"
+# Optional trace tags: each "X-Trace-<key>" header becomes tag <key>.
+# X-Trace-Name sets the call's name in Weave (default: llmgateway.call).
+http_headers = { "X-Trace-Name" = "codex" }
+```
+
+**3. Verify authentication and launch Codex.** Wait for startup, then run these
+commands in the same shell. An empty model list is expected by default. Send a
+short prompt and check the server log for `POST /v1/responses` with HTTP 200.
+
+```bash
+curl -fsS -H "Authorization: Bearer $LLMGATEWAY_API_KEY" http://127.0.0.1:4001/v1/models
+codex --profile gateway
+```
+
+After exiting Codex, run `kill "$gateway_pid"` and `unset LLMGATEWAY_API_KEY`.
+Plain `codex` continues to use your default configuration.
+
+Each request must supply `model`. Change the client model without restarting the
+server. Retries use the same model ID, so a dated snapshot must be requested
+explicitly. Both `sub/chatgpt/` and `sub/openai/` use the server's ChatGPT login. An unprefixed
+ID such as `gpt-5` can incur API charges using the server's credentials.
+
+By default, anyone with the gateway key can request any eligible model.
+To restrict access, pass `--model` once per allowed ID at startup.
+`GET /v1/models` lists only those explicit restrictions.
+
+The server accepts full input history with `store=false`, including function calls
+and tool results. It forwards live SSE events when `stream=true`. Route fallback
+stops once streaming begins. Provider support for tools and reasoning varies.
+Stored conversations, background jobs, hosted MCP servers and WebSockets are
+unsupported. The example config enables local metadata tracing. Optional SQLite
+caching stores complete outputs including tool arguments and replays identical
+requests, so leave it disabled for sensitive or side-effecting tasks.
+
+### Claude Code
+
+**1. Start the local proxy.** This example uses a single-user proxy without
+PostgreSQL. Its master key doubles as the client key. For a shared proxy, use
+a scoped virtual key as described [above](#claude-subscription-via-litellm-proxy).
+
+```bash
+export LITELLM_PROXY_API_KEY="sk-$(openssl rand -hex 32)"
+LITELLM_MASTER_KEY="$LITELLM_PROXY_API_KEY" uv run llmgateway proxy --port 4000 &
+```
+
+**2. Check the proxy and launch Claude Code.** Wait for startup, then run the
+following in the same shell. The subshell keeps your usual Claude settings intact.
+Use the root URL because Claude Code adds the Messages API path itself.
+
+```bash
+curl -fsS -H "Authorization: Bearer $LITELLM_PROXY_API_KEY" http://127.0.0.1:4000/v1/models
+(
+  unset ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_MODEL
+  export ANTHROPIC_BASE_URL=http://127.0.0.1:4000
+  export ANTHROPIC_CUSTOM_HEADERS="x-litellm-api-key: Bearer $LITELLM_PROXY_API_KEY"
+  claude
+)
+```
+
+**3. Verify the subscription.** Choose **Claude account with subscription** if
+prompted, complete browser sign-in, then use `/model` to select an available
+Claude model. Send a short prompt and check the proxy log for a successful
+`POST /v1/messages`. Claude Code supplies its own OAuth login. The custom header
+authenticates to LiteLLM. You can skip `claude setup-token` for this workflow.
+
+If Claude Code still selects API billing, check `apiKeyHelper` and authentication
+variables in your user and project settings. See the
+[LiteLLM subscription guide](https://docs.litellm.ai/docs/tutorials/claude_code_max_subscription).
+For a 401 from either local server, check that the client and server share the
+same key. Rerunning a key generation command changes the client key.
+
+After exiting Claude Code, use `jobs` to find the proxy job, bring it to the
+foreground with `fg %1` (replace `1` with its job number), and press Ctrl+C.
+Run `unset LITELLM_PROXY_API_KEY` to clear the shell variable.
+
+## Run as a background service
+
+```bash
+uv run llmgateway service install --port 4001     # Linux: systemd user unit, enabled + started
+uv run llmgateway service status | stop | start | uninstall
+uv run llmgateway service print                    # show the unit/task without installing
+```
+
+On Windows the same command registers a Task Scheduler task (starts at logon, restarts on failure) that runs
+`serve` from the directory you installed from. Put `LLMGATEWAY_API_KEY` and provider keys in `.env` there.
+On Linux, `loginctl enable-linger $USER` keeps it running without a login session.

@@ -1,0 +1,20 @@
+# Default llmgateway routing policy (loaded via `policy_file:` in the main config).
+# Subscription routes are tried first ($0 per call); paid routes are fallbacks, within
+# client.max_attempts. Remove the sub/... entries to never use a subscription.
+
+providers:                    # entries are tried cheapest-first; sub/* routes cost $0 so they lead
+  - sub/openai                # ChatGPT/Codex subscription (one-time LiteLLM ChatGPT OAuth login); alias: sub/chatgpt
+  - sub/anthropic             # Claude subscription via the LiteLLM proxy; `sub` alone enables both
+  - openrouter
+  - openai
+  - anthropic
+  - deepseek
+require_credentials: true     # skip paid routes without an API key in the environment
+excluded_quantizations: [fp4, int4, fp6, int8]   # low-bit endpoints change behaviour
+allowed_variants: []          # e.g. [free]; ":batch" style variants are off by default
+excluded_providers: []        # direct provider names or OpenRouter endpoint tags
+min_context_length: null
+input_tokens: 1500            # workload shape used for cost ranking
+output_tokens: 80
+prefer_direct_on_tie: true
+allow_any_variant: false
