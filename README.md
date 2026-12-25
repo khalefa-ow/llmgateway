@@ -383,19 +383,89 @@ Run `unset LITELLM_PROXY_API_KEY` to clear the shell variable.
 ## Run as a background service
 
 ```bash
-uv run llmgateway service install --port 4001     # Linux: systemd user unit, enabled + started
+uv run llmgateway service install --base-dir .    # Windows: one tray for every llmgateway*.yaml here
+                                                  # Linux: systemd user unit for --config, enabled + started
 uv run llmgateway service status | stop | start | uninstall
 uv run llmgateway service print                    # show the unit/task without installing
 ```
 
-On Windows the same command adds a per-user startup entry (`HKCU\...\Run`, **no Administrator rights needed**)
-that starts a **tray icon** at logon, and starts it now (needs `uv pip install -e ".[tray]"`). The tray runs
-`serve` hidden and controls it: click the icon to open trace search; right-click for Start / Stop / Restart,
-Open log (`.llmgateway/server.log`), Open folder and Quit. The icon is green when the gateway answers, amber
-while starting, red if it keeps crashing (it restarts a crashed server up to 5 times). `service stop | start`
-stop and start the tray; `uninstall` also removes the startup entry. Run `llmgateway tray` to get the icon
-without installing anything.
+On Windows, `service install` adds one per-user startup entry (`HKCU\...\Run`, **no Administrator rights
+needed**) that starts **one tray icon** for the `--base-dir` folder at logon, and starts it now (needs
+`uv pip install -e ".[tray]"`). Run `llmgateway tray --base-dir C:\trace` to get the icon without installing
+anything.
 
-`--base-dir` (default: the current directory) must hold your `llmgateway.yaml` and a `.env` with provider
-keys (plus `LLMGATEWAY_API_KEY` if `--host` lets other machines in); `install` refuses a missing or empty config.
-On Linux, `loginctl enable-linger $USER` keeps it running without a login session.
+**Profiles.** Every `llmgateway*.yaml` in the folder is a profile (`*.example.yaml` is skipped). Give each its
+own `server.port`. The tray runs each profile as a hidden `serve` process:
+
+- Right-click → a profile → **Start / Stop / Restart**, its **Trace project**, **Open log**, **Open config**,
+  **Open state folder**. **Start all / Stop all** act on every profile. A profile you stop stays stopped
+  the next time the tray starts; **Quit** stops them all but restores them at the next start.
+- **Independent traces.** Each profile runs in `.llmgateway\profiles\<name>\`, so relative paths in its
+  config (JSONL traces, response cache, W&B files) and its log (`server.log`) never mix with another
+  profile's. Picking a trace project in one profile's menu moves only that profile. A profile with no
+  pick of its own follows `llmgateway project` (user-wide), then its config's `trace.weave.project`.
+- **One trace search, its own service.** The tray also runs `llmgateway search` on port **3999**
+  (`--search-port N` on `tray` / `service install`; `0` turns it off): <http://127.0.0.1:3999/traces>.
+  It searches every profile's traces at once and stays up even when no gateway runs. Click the icon (or
+  **Open trace search**) to open it; its own menu entry starts, stops and restarts it and opens
+  `.llmgateway\search\search.log`. Every request is tagged `profile=<name>`; use the **Profile** box (or
+  `llmgateway traces --profile NAME`) to narrow it down. It needs `WANDB_API_KEY` in the folder's `.env`
+  (or `wandb login`). Run it without the tray with `llmgateway search --base-dir C:\trace --port 3999`.
+  The list loads without prompts and responses (Codex sends ~1.5 MB of history per request); each
+  request's content loads as you scroll to it, and search words are matched by Weave itself.
+- New, edited and deleted YAML files are picked up while the tray runs. An edit to a running profile
+  applies on **Restart**.
+
+The icon is green while profiles answer, amber while one starts, red when one you started keeps crashing
+(a crashed server is restarted up to 5 times). `service stop | start` stop and start the tray;
+`uninstall` also removes the startup entry. `install` also removes startup entries left over from older
+versions (one per port, `llmgateway-4001`).
+
+`--base-dir` (default: the current directory) must hold your `llmgateway*.yaml` files and a `.env` with provider
+keys, shared by every profile (plus `LLMGATEWAY_API_KEY` if a profile's `host` lets other machines in).
+On Linux, `service` installs one `serve --config` systemd user unit; `loginctl enable-linger $USER` keeps it
+running without a login session.
+
+### Windows executable (no Python on the target machine)
+
+The build machine needs Windows, `uv`, and Python. The target machine only needs the files produced by PyInstaller.
+
+Build a self-contained folder:
+
+```powershell
+.\build-windows.ps1
+```
+
+The result is `dist\llmgateway\llmgateway.exe`. Copy the entire `dist\llmgateway\` folder; do not copy only the executable because its bundled DLLs and libraries are required. Add the recipient's own YAML configuration, policy files, and `.env` to a separate working directory such as `C:\trace`.
+
+The build also creates `dist\install-windows.ps1`. Run it to install the executable and remember both the
+installation folder and configuration folder in `HKCU\Software\llmgateway`:
+
+```powershell
+.\dist\install-windows.ps1 -ConfigDir C:\trace
+```
+
+The installer defaults to `%LOCALAPPDATA%\llmgateway`, registers the per-user startup service, and starts the
+tray immediately when it finds a profile. Later `service` and `tray` commands reuse the remembered configuration
+folder when `--base-dir` is omitted. Add `-NoService` to install files without starting the tray.
+
+Never distribute your real `.env`: it contains credentials. Each recipient should create their own `.env`, for example:
+
+```text
+LLMGATEWAY_API_KEY=replace-with-a-local-key
+WANDB_API_KEY=replace-with-their-wandb-key
+```
+
+Put every profile (`llmgateway.yaml`, `llmgateway2.yaml`, …) in that folder, then install the tray startup
+entry from PowerShell:
+
+```powershell
+.\llmgateway.exe service install --base-dir C:\trace --env-file .env
+```
+
+The tray icon then runs and controls every profile without Python. Use `service start`, `service stop`,
+`service status`, or `service uninstall` with the same `--base-dir`. To add a profile, drop another
+`llmgateway*.yaml` with its own `server.port` into the folder; the tray shows it within a few seconds.
+
+This is a per-user startup entry in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, not a Windows
+`services.msc` service. It requires no Administrator rights and starts when that user logs in.

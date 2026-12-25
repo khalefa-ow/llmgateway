@@ -1,5 +1,0 @@
-[36m[1mweave[0m: Logged in as Weights & Biases user: khalefaow.
-[36m[1mweave[0m: View Weave data at https://wandb.ai/khalefaow-none/llmgateway/weave
-── call 1 · requested deepseek-chat -> called deepseek/deepseek-chat · direct:deepseek:deepseek-chat · in 6 / out 11 tokens · cost $0.000015 · total $0.000015 ────
-   Hi! 👋 How can I help you today? | direct:deepseek:deepseek-chat | est. cost: 6.3e-06
-   trace file: /home/mk/projects/llmgateway/.llmgateway/traces.jsonl

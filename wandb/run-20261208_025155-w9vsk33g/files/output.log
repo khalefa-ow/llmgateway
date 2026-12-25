@@ -1,7 +1,0 @@
-[36m[1mweave[0m: Logged in as Weights & Biases user: khalefaow.
-[36m[1mweave[0m: View Weave data at https://wandb.ai/khalefaow-none/llmgateway/weave
-[92m02:52:17 - LiteLLM:WARNING[0m: litellm_logging.py:2879 - Billable request priced at $0 and logged as such (model_group=anthropic/claude-sonnet-5-5 model=anthropic/claude-sonnet-5-5 provider=anthropic prompt_tokens=35 completion_tokens=96): pricing entry 'claude-sonnet-5-5' declares non-zero rates for this usage, but the cost calculator returned $0. Counted in litellm_zero_cost_requests_total{reason="pricing_not_applied"}
-── call 1 · requested sub/anthropic/claude-sonnet-5-5 -> called anthropic/claude-sonnet-5-5 · direct:anthropic:claude-sonnet-5-5 · in 35 / out 96 tokens · cost $0.000000 · total $0.000000 ────
-Hi! What are you working on today? I can help with reading and explaining code, debugging, writing features, refactoring, running tests, or other software tasks.
-[36m[1mweave[0m: 🍩 https://wandb.ai/khalefaow-none/llmgateway/r/call/01a254a3-99a0-7e89-818d-c1ff9105ed0b
-shutdown can only be called once

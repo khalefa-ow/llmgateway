@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from llmgateway import (
@@ -382,6 +383,7 @@ def test_proxy_config_and_env(tmp_path):
 
 def test_tilde_paths_expand_to_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # what expanduser reads on Windows
     from llmgateway import JsonlTraceSink, ResponseCache
 
     assert ResponseCache("~/c.sqlite").path == tmp_path / "c.sqlite"
@@ -444,6 +446,16 @@ def test_codex_sub_prefix_uses_chatgpt_oauth_without_api_key(monkeypatch):
     assert result.content == "ok" and result.priced_cost == 0
     assert seen["model"] == "chatgpt/gpt-5.3-codex"
     assert "api_key" not in seen
+    record = client.tracer.records[-1]  # free, but shows what the API would have charged: 3*1e-6 + 2*2e-6
+    assert record.priced_cost == 0 and record.api_cost == pytest.approx(7e-6)
+
+
+def test_format_cost_shows_api_equivalent_only_for_free_calls():
+    from llmgateway.tracing import format_cost
+
+    assert format_cost(0.0, 0.0123) == "$0.000000 ($0.012300)"
+    assert format_cost(0.5, 0.0123) == "$0.500000"
+    assert format_cost(0.0) == "$0.000000" and format_cost(None, 1.0) == "n/a"
 
 
 def test_print_and_wandb_sinks(capsys):
@@ -633,7 +645,9 @@ def test_trace_view_renders_cost_request_response():
                            {"type": "function_call", "name": "sh", "arguments": "ls"},
                            {"type": "additional_tools", "tools": [{"name": "exec"}]}]) == [
         ("user", "a\nb"), ("tool call · sh", "ls"), ("tools available", "exec")]
-    assert 'href="#r0"' in page and 'id="r0"' in page and "<details>" in page  # clickable menu, collapsed request
+    assert 'href="#r0"' in page and 'id="r0"' in page and '<details class="request">' in page  # menu, collapsed request
+    assert "max-height" not in page.split("<nav>")[0].replace("nav{position:static;height:auto;max-height:40vh}", "")
+    assert "<h3>Added in this request" in page  # the new items are shown in full, outside the collapsed request
 
 
 def test_request_trace_has_parent_and_children():
@@ -714,3 +728,179 @@ def test_trace_record_to_dict_ignores_unpicklable_private_fields():
     data = rec.to_dict()
     assert "_request" not in data and "_text" not in data and data["tags"] == {"a": "b"} and data["model"] == "m"
     json.dumps(data)
+
+
+def test_trace_view_collapses_long_blocks_without_scroll_bars():
+    from llmgateway.traceview import LONG_CHARS, render
+
+    long = "x" * (LONG_CHARS + 1)
+    row = {"id": "a", "started_at": "2026-12-22T10:00:00", "status": "succeeded", "cost": 0.0, "api_cost": 0.01,
+           "input": [{"role": "developer", "content": long}, {"role": "user", "content": "short question"}],
+           "output": "answer", "attempts": []}
+    page = render("p", [row])
+    assert '<details class="msg developer old">' in page  # long block collapsed, with its size
+    assert f"{len(long):,} chars" in page
+    assert '<div class="msg user added"><div class="role">user</div><div class="text">short question' in page
+    assert "$0.000000 ($0.010000)" in page
+    assert "overflow:auto" not in page.split("<nav>")[0].replace("nav{position:sticky;top:0;flex:0 0 300px;height:100vh;overflow:auto", "")
+
+
+def test_trace_view_highlights_only_items_added_since_the_models_last_turn():
+    from llmgateway.traceview import added_from, render
+
+    first = [{"role": "developer", "content": "rules"}, {"role": "user", "content": "<env>"},
+             {"role": "user", "content": "hi"}]
+    assert added_from(first) == 1  # first turn: the user items, not the instructions
+    turn = first + [{"role": "assistant", "content": "hello"},
+                    {"type": "function_call", "name": "exec", "arguments": "ls"},
+                    {"type": "function_call_output", "output": "a.txt"}]
+    assert added_from(turn) == 5  # only the tool result is new
+    page = render("p", [{"id": "a", "started_at": "2026-12-22T10:00:00", "status": "succeeded", "cost": 0.0,
+                         "input": turn, "output": "done", "attempts": [], "input_tokens": 4096,
+                         "output_tokens": 3, "cached_tokens": 3968, "cached_tokens_estimated": True}])
+    assert "Added in this request · 1 item(s)" in page and "5 repeated from earlier turns" in page
+    assert page.count('class="msg tool code added"') == 2  # top section + highlighted inside the full request
+    assert 'class="msg assistant old"' in page  # history dimmed
+    assert "4,096 in (3,968 cached, est.) / 3 out tokens" in page
+
+
+def test_cached_tokens_estimated_from_a_repeated_prompt_prefix():
+    import types
+    from llmgateway import LLMClient, Offer
+    from llmgateway.client import TransportResult
+
+    offer = Offer(route="direct", provider="openai", model_id="m", litellm_model="chatgpt/m", key="m",
+                  input_cost_per_token=0.0, output_cost_per_token=0.0, api_key_env="",
+                  list_input_cost_per_token=1e-6, list_output_cost_per_token=2e-6,
+                  list_cache_read_cost_per_token=1e-7)
+    sizes = iter([2000, 2600])
+    client = LLMClient(selector=types.SimpleNamespace(rank=lambda *a, **k: []),
+                       transport=lambda o, m, opts: TransportResult("ok", next(sizes), 10, cached_tokens=0))
+    history = [{"role": "developer", "content": "rules"}, {"role": "user", "content": "q1"}]
+    first = client.complete("m", history, offers=[offer], use_cache=False)
+    assert first.cached_tokens == 0
+    second = client.complete("m", history + [{"role": "assistant", "content": "a1"}, {"role": "user", "content": "q2"}],
+                             offers=[offer], use_cache=False)
+    # the first prompt (2000 tokens) is a prefix: 1920 of them (128-token blocks) count as cached
+    assert (second.cached_tokens, second.cached_tokens_estimated) == (1920, True)
+    record = client.tracer.records[-1]
+    assert record.api_cost == pytest.approx((2600 - 1920) * 1e-6 + 1920 * 1e-7 + 10 * 2e-6)
+
+
+def test_trace_view_handles_weave_lists_that_cannot_be_sliced():
+    from llmgateway.traceview import render
+
+    class NoSlice(list):  # like weave's WeaveList
+        def __getitem__(self, key):
+            if isinstance(key, slice):
+                raise TypeError("Slices not yet supported")
+            return super().__getitem__(key)
+
+    items = NoSlice([{"role": "user", "content": "hi"}, {"role": "assistant", "content": "yo"},
+                     {"role": "user", "content": "again"}])
+    page = render("p", [{"id": "a", "started_at": "2026-12-22T10:00:00", "status": "succeeded", "input": items,
+                         "output": "x", "attempts": []}])
+    assert "Added in this request · 1 item(s)" in page
+
+
+def test_tray_trace_project_is_per_profile(tmp_path):
+    from llmgateway.tray import TraceProject, TrayState
+
+    config = tmp_path / "llmgateway.yaml"
+    config.write_text(f"trace:\n  project_file: {(tmp_path / 'global.json').as_posix()}\n"
+                      "  weave:\n    project: base\n", encoding="utf-8")
+    state = TrayState(tmp_path / "tray.json")
+    one, two = (TraceProject(config, tmp_path / name, state) for name in ("one", "two"))
+    assert one.files["local"] == tmp_path / "one" / ".llmgateway" / "project.json"  # in the profile's folder
+    assert one.effective() == ("base", "default")
+
+    assert one.switch("  team   evals ") == "team evals"  # normalized, saved for this profile only
+    assert one.effective() == ("team evals", "local") and two.effective() == ("base", "default")
+    (tmp_path / "global.json").write_text('{"project": "shared"}', encoding="utf-8")
+    assert one.effective()[0] == "team evals" and two.effective() == ("shared", "global")
+    assert two.recent()[:2] == ["team evals", "shared"]  # recent picks are shared by the tray
+    with pytest.raises(ValueError):
+        one.switch("bad/name")
+    one.reset()
+    assert one.effective() == ("shared", "global")
+
+
+def test_tray_profiles_are_independent(tmp_path, monkeypatch):
+    from llmgateway import tray
+
+    spawned = []
+
+    class FakeProc:
+        pid = 1
+
+        def __init__(self, cmd, cwd, env, **_):
+            spawned.append((cmd, Path(cwd), env))
+            self.code = None
+
+        def poll(self):
+            return self.code
+
+    monkeypatch.setattr("llmgateway.config.DEFAULT_PROJECT_FILE", str(tmp_path / "global.json"))
+    monkeypatch.setattr(tray.subprocess, "Popen", FakeProc)
+    monkeypatch.setattr(tray, "alive", lambda url, timeout=1.0: False)
+    monkeypatch.setattr(tray, "kill_tree", lambda proc: setattr(proc, "code", 0))
+    (tmp_path / "llmgateway.yaml").write_text("server:\n  port: 4001\n", encoding="utf-8")
+    (tmp_path / "llmgateway2.yaml").write_text("server:\n  port: 4002\n", encoding="utf-8")
+    (tmp_path / "llmgateway3.yaml").write_text("server:\n  port: 4001\n", encoding="utf-8")  # clash
+    (tmp_path / "llmgateway.example.yaml").write_text("{}", encoding="utf-8")  # not a profile
+    (tmp_path / "llmgateway-bad.yaml").write_text("nope: 1\n", encoding="utf-8")
+
+    profiles = tray.Profiles(tmp_path, tmp_path / ".env")
+    by_name = {p.name: p for p in profiles.all()}
+    assert sorted(by_name) == ["llmgateway", "llmgateway-bad", "llmgateway2", "llmgateway3"]
+    assert by_name["llmgateway-bad"].gateway is None and "nope" in by_name["llmgateway-bad"].error
+
+    problems = profiles.autostart()
+    assert any("llmgateway-bad" in p for p in problems) and any("port 4001" in p for p in problems)
+    assert len(spawned) == 2  # llmgateway and llmgateway2; llmgateway3 clashes with llmgateway
+    dirs = {env["LLMGATEWAY_PROFILE"]: cwd for _, cwd, env in spawned}
+    assert dirs == {"llmgateway": tmp_path / ".llmgateway" / "profiles" / "llmgateway",
+                    "llmgateway2": tmp_path / ".llmgateway" / "profiles" / "llmgateway2"}
+    assert all(env["LLMGATEWAY_TRAY_STATE"] == str(tmp_path / ".llmgateway" / "tray.json")
+               for _, _, env in spawned)
+    cmd = spawned[1][0]
+    assert cmd[cmd.index("--port") + 1] == "4002" and cmd[cmd.index("--config") + 1].endswith("llmgateway2.yaml")
+    assert cmd[cmd.index("--env-file") + 1] == str((tmp_path / ".env").resolve())
+
+    profiles.watch()  # records every running profile's project for the trace search
+    state = profiles.state.read()["profiles"]
+    assert state["llmgateway2"] == {"autostart": True, "project": "llmgateway"}
+
+    profiles.stop(by_name["llmgateway"])  # remembered: stays off at the next tray start
+    assert not by_name["llmgateway"].running() and by_name["llmgateway2"].running()
+    assert profiles.state.profile("llmgateway")["autostart"] is False
+    assert profiles.start(by_name["llmgateway3"]) is None  # its port is free now
+    assert profiles.conflict(by_name["llmgateway"]) == "llmgateway3"
+
+    again = tray.Profiles(tmp_path, tmp_path / ".env")
+    spawned.clear()
+    again.autostart()
+    assert sorted(env["LLMGATEWAY_PROFILE"] for _, _, env in spawned) == ["llmgateway2", "llmgateway3"]
+
+
+def test_tray_overall_state():
+    from llmgateway.tray import overall
+
+    assert overall([]) == "stopped"
+    assert overall([("running", True), ("stopped", False)]) == "running"
+    assert overall([("running", True), ("starting", True)]) == "starting"
+    assert overall([("running", True), ("crashed", True)]) == "crashed"
+    assert overall([("invalid", False), ("running", True)]) == "running"  # a broken file nobody started
+
+
+def test_service_tray_command(tmp_path):
+    from llmgateway import service
+
+    cmd = service.tray_command(tmp_path, ".env")
+    assert cmd[-7:] == ["tray", "--base-dir", str(tmp_path.resolve()), "--env-file",
+                        str((tmp_path / ".env").resolve()), "--search-port", "3999"]
+    search = service.serve_command(3999, "127.0.0.1", None, ".env", tmp_path, command="search")
+    assert search[-9:] == ["search", "--port", "3999", "--host", "127.0.0.1", "--base-dir",
+                           str(tmp_path.resolve()), "--env-file", str((tmp_path / ".env").resolve())]
+    assert service.pid_path(tmp_path) == tmp_path / ".llmgateway" / "tray.pid"
+    assert service.run_value_name(tmp_path) == f"llmgateway ({tmp_path.resolve().name})"

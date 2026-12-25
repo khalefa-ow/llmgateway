@@ -3,10 +3,15 @@ __pycache__/
 .venv/
 *.egg-info/
 dist/
+dist-new/
+build/
+.test-tmp/
+.uv-cache/
 .env
 
 *.sqlite
 wandb/
+old/
 
 .weave/
-.llmgateway/
+.llmgateway*/

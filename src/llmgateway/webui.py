@@ -12,8 +12,14 @@ button{background:#1a73e8;color:#fff;border:0;border-radius:4px;padding:.45em 1.
 #status{margin-left:auto;color:#555}iframe{flex:1;border:0;width:100%}
 </style>
 <form id="f">
+<label>Project<input name="project" id="project" list="projects" size="12" placeholder="all projects"></label>
+<datalist id="projects"></datalist>
 <label>Search words<input name="q" placeholder="prompt, response, model" autofocus></label>
+<label>Profile<input name="profile" id="profile" list="profiles" size="12" placeholder="all profiles"></label>
+<datalist id="profiles"></datalist>
 <label>Model<input name="model" size="12"></label>
+<label>Incoming port<input name="incoming_port" size="7" inputmode="numeric"></label>
+<label>Source port<input name="source_port" size="7" inputmode="numeric"></label>
 <label>Status<select name="status"><option value="">any</option><option>succeeded</option><option>failed</option></select></label>
 <label>Since<input name="since" size="6" placeholder="2h, 7d"></label>
 <label>Min cost $<input name="min_cost" type="number" step="any" min="0"></label>
@@ -39,6 +45,20 @@ out.addEventListener("load", () => {
     doc.getElementById(link.hash.slice(1))?.scrollIntoView();
   });
 });
+// Suggest the active, default and recently used projects; empty means the one new traces go to.
+async function loadProjects() {
+  const token = key.value.trim();
+  try {
+    const r = await fetch("/v1/admin/project", token ? {headers: {Authorization: "Bearer " + token}} : {});
+    if (!r.ok) return;
+    const p = await r.json(), list = document.getElementById("projects");
+    document.getElementById("project").placeholder = "all projects";
+    list.replaceChildren(...[...new Set([p.project, p.default, ...(p.recent || [])].filter(Boolean))]
+      .map(name => Object.assign(document.createElement("option"), {value: name})));
+    document.getElementById("profiles").replaceChildren(...(p.profiles || [])
+      .map(name => Object.assign(document.createElement("option"), {value: name})));
+  } catch (err) {}
+}
 f.addEventListener("submit", async (e) => {
   e.preventDefault();
   const token = key.value.trim();  // not needed from this machine; asked for only after a 401
@@ -52,7 +72,10 @@ f.addEventListener("submit", async (e) => {
     if (!r.ok) { status.textContent = r.status === 401 ? (token ? "wrong gateway key" : "enter the gateway key") : "error " + r.status; out.srcdoc = ""; return; }
     if (token) localStorage.setItem("llmgateway_key", token);
     settings.open = false;
-    out.srcdoc = text; status.textContent = "done";
+    out.srcdoc = text;
+    const shown = (text.match(/data-project="([^"]*)"/) || [])[1];
+    status.textContent = shown ? "project " + shown : "done";
+    loadProjects();
   } catch (err) { status.textContent = "could not reach the gateway"; }
 });
 f.requestSubmit();

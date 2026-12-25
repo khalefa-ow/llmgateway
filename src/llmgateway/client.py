@@ -61,6 +61,7 @@ class TransportResult:
     output_tokens: int | None = None
     reported_cost: float | None = None
     request_id: str | None = None
+    cached_tokens: int | None = None  # prompt tokens the provider says it served from its prompt cache
 
 
 Transport = Callable[[Offer, Messages, dict[str, Any]], TransportResult]
@@ -78,6 +79,46 @@ class CompletionResult:
     request_id: str | None = None
     trace_id: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    cached_tokens: int | None = None
+    cached_tokens_estimated: bool = False
+
+
+CACHE_TTL_SECONDS = 30 * 60  # providers keep prompt prefixes cached for minutes to hours; assume 30 min
+CACHE_MIN_TOKENS, CACHE_BLOCK = 1024, 128  # OpenAI/Anthropic cache prefixes of >= 1024 tokens, in 128-token steps
+CACHE_READ_SHARE = 0.1  # cache-hit price as a share of input price, when the catalog lists none
+
+
+class PromptPrefixes:
+    """Recent prompts, to estimate how much of a new prompt a provider has cached when it doesn't say.
+
+    Agents such as Codex resend the whole conversation each turn, so a request whose items start with
+    an earlier request's items (within the cache lifetime) reuses that earlier prompt's cached tokens.
+    """
+
+    def __init__(self, ttl: float = CACHE_TTL_SECONDS, size: int = 256) -> None:
+        import threading
+        from collections import deque
+
+        self.ttl = ttl
+        self.entries: deque[tuple[tuple[str, ...], int, float]] = deque(maxlen=size)
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def hashes(messages: Messages) -> tuple[str, ...]:
+        return tuple(stable_hash(item) for item in messages)
+
+    def estimate(self, hashes: tuple[str, ...], input_tokens: int) -> int:
+        now = time.time()
+        with self.lock:
+            best = max((tokens for prefix, tokens, at in self.entries
+                        if now - at <= self.ttl and len(prefix) <= len(hashes) and hashes[: len(prefix)] == prefix),
+                       default=0)
+        best = min(best, input_tokens)
+        return best - best % CACHE_BLOCK if best >= CACHE_MIN_TOKENS else 0
+
+    def remember(self, hashes: tuple[str, ...], input_tokens: int) -> None:
+        with self.lock:
+            self.entries.append((hashes, input_tokens, time.time()))
 
 
 # Anthropic only accepts subscription OAuth tokens for requests that identify as Claude Code;
@@ -194,12 +235,14 @@ class LiteLLMTransport:
         reported = getattr(usage, "cost", None) if usage is not None else None
         if reported is None:
             reported = hidden.get("response_cost")
+        details = getattr(usage, "prompt_tokens_details", None) if usage is not None else None
         return TransportResult(
             content=response.choices[0].message.content or "",
             input_tokens=getattr(usage, "prompt_tokens", None),
             output_tokens=getattr(usage, "completion_tokens", None),
             reported_cost=float(reported) if reported is not None else None,
             request_id=getattr(response, "id", None),
+            cached_tokens=getattr(details, "cached_tokens", None),
         )
 
 
@@ -231,6 +274,7 @@ class LLMClient:
         self.cache_scope = cache_scope
         self.tracer = tracer or Tracer()
         self.max_attempts = max(1, max_attempts)
+        self.prefixes = PromptPrefixes()
 
     def _subscription_routes(self, provider: str, name: str, overrides: dict[str, Any]) -> list[RankedOffer]:
         overrides = {**overrides, "providers": (provider,), "require_credentials": False}
@@ -245,12 +289,20 @@ class LLMClient:
                         litellm_model=f"chatgpt/{r.offer.model_id}",
                         input_cost_per_token=0.0,
                         output_cost_per_token=0.0,
+                        cache_read_cost_per_token=0.0,
+                        list_input_cost_per_token=r.offer.input_cost_per_token,
+                        list_output_cost_per_token=r.offer.output_cost_per_token,
+                        list_cache_read_cost_per_token=r.offer.cache_read_cost_per_token,
                         source=SUBSCRIPTION_SOURCE,
                     ),
                 )
                 for r in ranked
             ]
-        return [replace(r, offer=replace(r.offer, source=SUBSCRIPTION_SOURCE)) for r in ranked]
+        return [replace(r, offer=replace(r.offer, source=SUBSCRIPTION_SOURCE,
+                                         list_input_cost_per_token=r.offer.input_cost_per_token,
+                                         list_output_cost_per_token=r.offer.output_cost_per_token,
+                                         list_cache_read_cost_per_token=r.offer.cache_read_cost_per_token))
+                for r in ranked]
 
     def quote(self, model: str, **policy_overrides: Any) -> list[RankedOffer]:
         """Rank routes, subscription routes first when the policy enables them.
@@ -313,6 +365,18 @@ class LLMClient:
         self.tracer.emit(record)
         return record
 
+    def _cached_tokens(self, messages: Messages, result: TransportResult) -> tuple[int, bool]:
+        """Prompt tokens served from the provider's cache: as reported, or estimated from this gateway's
+        recent prompts when the provider reports none (subscription backends usually report 0)."""
+
+        if result.input_tokens is None:
+            return 0, False
+        hashes = PromptPrefixes.hashes(messages)
+        reported = result.cached_tokens or 0
+        estimate = self.prefixes.estimate(hashes, result.input_tokens)
+        self.prefixes.remember(hashes, result.input_tokens)
+        return (estimate, True) if estimate > reported else (reported, False)
+
     def complete(
         self,
         model: str,
@@ -343,7 +407,8 @@ class LLMClient:
         span.end(output={
             "status": "succeeded", "route": result.offer.route, "provider": result.offer.provider,
             "cache_hit": result.cached, "input_tokens": result.input_tokens,
-            "output_tokens": result.output_tokens,
+            "output_tokens": result.output_tokens, "cached_tokens": result.cached_tokens,
+            "cached_tokens_estimated": result.cached_tokens_estimated,
             **({"output": result.content} if self.tracer.wants_text else {}),
         })
         return result
@@ -414,15 +479,27 @@ class LLMClient:
                 last_error = exc
                 continue
             latency_ms = (time.perf_counter() - started) * 1000
+            cached, estimated = self._cached_tokens(messages, result)
             priced = (
-                offer.estimate_cost(result.input_tokens, result.output_tokens)
+                offer.estimate_cost(result.input_tokens, result.output_tokens, cached)
                 if result.input_tokens is not None and result.output_tokens is not None
+                else None
+            )
+            api_cost = (
+                (max(result.input_tokens - min(cached, result.input_tokens), 0)) * offer.list_input_cost_per_token
+                + cached * (offer.list_cache_read_cost_per_token
+                            if offer.list_cache_read_cost_per_token is not None
+                            else offer.list_input_cost_per_token * CACHE_READ_SHARE)
+                + result.output_tokens * (offer.list_output_cost_per_token or 0.0)
+                if offer.list_input_cost_per_token is not None and priced is not None
                 else None
             )
             record = self._trace(
                 model, offer, attempt, _span=_span, status="succeeded", cache_hit=False, latency_ms=latency_ms,
                 input_tokens=result.input_tokens, output_tokens=result.output_tokens,
-                priced_cost=priced, reported_cost=result.reported_cost,
+                cached_tokens=cached if result.input_tokens is not None else None,
+                cached_tokens_estimated=estimated,
+                priced_cost=priced, reported_cost=result.reported_cost, api_cost=api_cost,
                 prompt_sha256=prompt_sha256, provider_request_id=result.request_id, tags=tags,
                 _text=text(result.content),
             )
@@ -441,6 +518,7 @@ class LLMClient:
                 input_tokens=result.input_tokens, output_tokens=result.output_tokens,
                 priced_cost=priced, reported_cost=result.reported_cost,
                 request_id=result.request_id, trace_id=record.trace_id,
+                cached_tokens=record.cached_tokens, cached_tokens_estimated=estimated,
             )
         assert last_error is not None
         raise last_error

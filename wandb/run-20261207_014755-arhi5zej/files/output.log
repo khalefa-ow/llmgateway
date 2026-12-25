@@ -1,9 +1,0 @@
-[36m[1mweave[0m: Logged in as Weights & Biases user: khalefaow.
-[36m[1mweave[0m: View Weave data at https://wandb.ai/khalefaow-none/llmgateway/weave
-── call 1 · requested deepseek-chat -> called deepseek/deepseek-chat · direct:deepseek:deepseek-chat · in 9 / out 1 tokens · cost $0.000004 · total $0.000004 ────
-[36m[1mweave[0m: 🍩 https://wandb.ai/khalefaow-none/llmgateway/r/call/01a24f42-8cfb-77b2-a9ec-e66508f5871b
-── call 2 · requested deepseek-chat -> called deepseek/deepseek-chat · direct:deepseek:deepseek-chat · in 9 / out 1 tokens · cost $0.000004 · total $0.000008 ────
-
-summary: {'calls': 2, 'cache_hits': 0, 'failures': 0, 'input_tokens': 18, 'output_tokens': 2, 'priced_cost': 5.88e-06}
-.llmgateway/traces.jsonl: 6 lines; first: {'requested_model': 'deepseek-chat', 'route': 'direct', 'input_tokens': 6, 'reported_cost': 7.499999999999999e-06, 'priced_cost': 6.3e-06, 'tags': {}}
-prompt text in file: False

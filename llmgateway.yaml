@@ -5,6 +5,10 @@
 
 policy_file: policy.yaml   # default routing policy; keys under `policy:` here override it
 
+server:
+  host: 127.0.0.1
+  port: 4001
+
 client:
   max_attempts: 3             # offers tried in price order; 1 disables fallback
 

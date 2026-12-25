@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import secrets
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
@@ -51,9 +52,14 @@ def request_response(call, offer, messages, options, publish, transport):
         content = response.model_dump_json()
     usage = getattr(response, "usage", None)
     hidden = getattr(response, "_hidden_params", None) or {}
+    details = getattr(usage, "input_tokens_details", None)
+    if isinstance(details, dict):
+        cached = details.get("cached_tokens")
+    else:
+        cached = getattr(details, "cached_tokens", None)
     return TransportResult(
         content, getattr(usage, "input_tokens", None), getattr(usage, "output_tokens", None),
-        hidden.get("response_cost"), getattr(response, "id", None),
+        hidden.get("response_cost"), getattr(response, "id", None), cached,
     )
 
 
@@ -102,9 +108,10 @@ def is_local(host: str | None) -> bool:
     return bool(host) and (host in LOOPBACK or host.startswith("127.") or host.startswith("::ffff:127."))
 
 
-def create_app(client: LLMClient, models: list[str] | None, key: str | None, local_without_key: bool = True) -> FastAPI:
+def create_app(client: LLMClient, models: list[str] | None, key: str | None, local_without_key: bool = True,
+               profile: str | None = None) -> FastAPI:
     """``key`` guards every data call; callers on this machine skip it when ``local_without_key`` is set.
-    With no key at all only this machine may call."""
+    With no key at all only this machine may call. ``profile`` (the tray's profile name) tags every request."""
 
     if not key and not local_without_key:
         raise ValueError("Missing gateway key")
@@ -128,10 +135,48 @@ def create_app(client: LLMClient, models: list[str] | None, key: str | None, loc
             for model in models or []
         ]}
 
+    def weave_sink():
+        return next((s for s in client.tracer.sinks if getattr(s, "client", None) is not None
+                     and hasattr(s, "begin_request")), None)
+
+    from llmgateway.traceview import ProjectReaders
+
+    readers = ProjectReaders(lambda: weave_sink().client)
+
+    def tray_state() -> dict:
+        """The tray's shared state (every profile's project, recent picks), or {} outside the tray."""
+        import os
+        from pathlib import Path
+
+        path = os.environ.get("LLMGATEWAY_TRAY_STATE")
+        local = client.tracer.project_files.get("local")
+        file = Path(path) if path else (local.parent / "tray.json" if local is not None else None)
+        try:
+            data = json.loads(file.read_text(encoding="utf-8")) if file else {}
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def profiles() -> dict[str, str | None]:
+        """Profile name -> the project it traces to, for every profile of the tray."""
+        found = tray_state().get("profiles")
+        return {name: (v.get("project") if isinstance(v, dict) else None)
+                for name, v in (found.items() if isinstance(found, dict) else [])}
+
+    def recent_projects() -> list[str]:
+        """Projects the tray's profiles use, then the ones recently picked there."""
+        recent = tray_state().get("recent")
+        names = [*profiles().values(), *(recent if isinstance(recent, list) else [])]
+        return list(dict.fromkeys(n for n in names if isinstance(n, str) and n))
+
     @app.get("/v1/admin/project")
     def get_project():
         client.tracer.sync_project()
-        return {"project": client.tracer.project, "scopes": sorted(client.tracer.project_files)}
+        sink = weave_sink()
+        default = sink._default[0] if sink is not None else None
+        return {"project": client.tracer.project or default, "default": default, "profile": profile,
+                "profiles": sorted(set(profiles()) | ({profile} if profile else set())),
+                "scopes": sorted(client.tracer.project_files), "recent": recent_projects()}
 
     @app.put("/v1/admin/project")
     async def put_project(body: dict):
@@ -151,25 +196,37 @@ def create_app(client: LLMClient, models: list[str] | None, key: str | None, loc
     async def search_traces(request: Request):
         """Search this gateway's traces: ``q``, ``model``, ``status``, ``since``, ``min_cost``, ``limit``,
         ``scan``; ``format=html`` returns the trace page instead of JSON."""
-        from llmgateway.traceview import fetch_calls, matcher, render
+        from llmgateway.traceview import render, search as trace_search
 
         q = request.query_params
-        sink = next((s for s in client.tracer.sinks if getattr(s, "client", None) is not None
-                     and hasattr(s, "begin_request")), None)
+        sink = weave_sink()
         if sink is None:
             return error("Weave tracing is not enabled on this gateway", 404)
+        client.tracer.sync_project()  # follow a switch made from the tray or `llmgateway project`
+        active = client.tracer.project or sink._default[0]
         try:
-            keep = matcher(q.get("q"), q.get("model"), q.get("status"), q.get("since"),
-                           float(q["min_cost"]) if q.get("min_cost") else None)
-            limit, scan = int(q.get("limit", 20)), int(q.get("scan", 3000))
+            project, rows = await asyncio.to_thread(
+                trace_search, readers, q, [active, sink._default[0], *recent_projects()])
         except ValueError as exc:
             return error(f"Bad query: {exc}", 400)
-        project = client.tracer.project or sink._default[0]
-        rows = await asyncio.to_thread(fetch_calls, project, None, limit, keep, scan, sink.client)
         if q.get("format") == "html":
             return HTMLResponse(render(project, rows))
         return Response(json.dumps({"project": project, "count": len(rows), "traces": rows}, default=str),
                         media_type="application/json")
+
+    @app.get("/v1/admin/trace")
+    async def trace_content(request: Request):
+        """One request's prompt and response (HTML), loaded by the trace page when it comes into view."""
+        from llmgateway.traceview import detail
+
+        try:
+            page = await asyncio.to_thread(detail, readers, request.query_params)
+        except ValueError as exc:
+            return error(f"Bad query: {exc}", 400)
+        except Exception:  # noqa: BLE001
+            log.warning("could not load trace content", exc_info=True)
+            return error("Could not load the trace", 502)
+        return error("No such trace", 404) if page is None else HTMLResponse(page)
 
     @app.post("/v1/responses")
     async def respond(body: dict, request: Request):
@@ -207,6 +264,16 @@ def create_app(client: LLMClient, models: list[str] | None, key: str | None, loc
                if k.startswith(TRACE_HEADER) and len(k) > len(TRACE_HEADER)},
             **trace,
         }
+        # Record the listener that accepted this request so traces from multiple gateway ports can
+        # be combined and distinguished in the search view.
+        incoming_port = request.url.port or (request.scope.get("server") or (None, None))[1]
+        if incoming_port is not None:
+            trace["incoming_port"] = str(incoming_port)
+        source_port = request.client.port if request.client is not None else None
+        if source_port is not None:
+            trace["source_port"] = str(source_port)
+        if profile:  # which tray profile served it: one search covers every profile
+            trace["profile"] = profile
         options = {k: body[k] for k in FIELDS if body.get(k) is not None}
         try:
             _, name = parse_subscription(model)

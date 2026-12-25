@@ -71,10 +71,20 @@ class Offer:
     variant: str | None = None
     snapshot: str | None = None
     context_length: int | None = None
+    cache_read_cost_per_token: float | None = None  # price of a prompt-cache hit, when the catalog lists one
+    # API list prices of a route that is itself free (a subscription), to show what the call would have cost.
+    list_input_cost_per_token: float | None = None
+    list_output_cost_per_token: float | None = None
+    list_cache_read_cost_per_token: float | None = None
     source: str = ""
 
-    def estimate_cost(self, input_tokens: int, output_tokens: int) -> float:
-        return input_tokens * self.input_cost_per_token + output_tokens * self.output_cost_per_token
+    def estimate_cost(self, input_tokens: int, output_tokens: int, cached_tokens: int = 0) -> float:
+        cached = min(max(cached_tokens, 0), input_tokens)
+        prompt = ((input_tokens - cached) * self.input_cost_per_token
+                  + cached * (self.cache_read_cost_per_token
+                              if self.cache_read_cost_per_token is not None
+                              else self.input_cost_per_token))
+        return prompt + output_tokens * self.output_cost_per_token
 
     @property
     def label(self) -> str:
@@ -212,6 +222,7 @@ class OpenRouterSource:
                             provider="openrouter",
                             input_cost_per_token=prompt,
                             output_cost_per_token=completion,
+                            cache_read_cost_per_token=_price(pricing.get("input_cache_read")),
                             extra_body=_openrouter_body(None),
                             source="openrouter:models",
                             **base,
@@ -234,6 +245,7 @@ class OpenRouterSource:
                         provider=tag,
                         input_cost_per_token=prompt,
                         output_cost_per_token=completion,
+                        cache_read_cost_per_token=_price(pricing.get("input_cache_read")),
                         quantization=None if quant in (None, "unknown") else quant,
                         extra_body=_openrouter_body(tag),
                         source="openrouter:endpoints",
@@ -297,6 +309,7 @@ class LiteLLMPriceSource:
                 key=parsed.key,
                 input_cost_per_token=prompt,
                 output_cost_per_token=completion,
+                cache_read_cost_per_token=_price(entry.get("cache_read_input_token_cost")),
                 api_key_env=spec.api_key_env,
                 api_base=spec.api_base,
                 variant=parsed.variant,

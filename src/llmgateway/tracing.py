@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields
@@ -33,6 +34,9 @@ class TraceRecord:
     quoted_output_cost_per_token: float | None = None
     priced_cost: float | None = None  # quoted prices x actual tokens
     reported_cost: float | None = None  # cost reported by provider/LiteLLM, when available
+    api_cost: float | None = None  # subscription routes: the same tokens at API list prices
+    cached_tokens: int | None = None  # prompt tokens served from the provider's prompt cache
+    cached_tokens_estimated: bool = False  # True: estimated from earlier prompts, not reported by the provider
     prompt_sha256: str | None = None
     provider_request_id: str | None = None
     error_type: str | None = None
@@ -84,6 +88,58 @@ class JsonlTraceSink:
                 handle.write(line + "\n")
 
 
+class SQLiteTraceSink:
+    """Persist searchable local traces without requiring W&B or Weave."""
+
+    def __init__(self, path: str | Path, *, content: bool = True) -> None:
+        self.path = Path(path).expanduser()
+        self.wants_text = content
+        self._lock = threading.Lock()
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.path, timeout=30)
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    def _init_db(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS traces (
+                id TEXT PRIMARY KEY, run_id TEXT NOT NULL, timestamp TEXT NOT NULL,
+                requested_model TEXT, route TEXT, provider TEXT, provider_model_id TEXT,
+                status TEXT, cache_hit INTEGER, latency_ms REAL, attempt INTEGER,
+                input_tokens INTEGER, output_tokens INTEGER, priced_cost REAL,
+                reported_cost REAL, api_cost REAL, cached_tokens INTEGER,
+                cached_tokens_estimated INTEGER, error_type TEXT, tags TEXT,
+                input TEXT, output TEXT
+            )""")
+            db.execute("CREATE INDEX IF NOT EXISTS traces_time ON traces(timestamp DESC)")
+            db.execute("CREATE INDEX IF NOT EXISTS traces_run ON traces(run_id)")
+            db.execute("CREATE INDEX IF NOT EXISTS traces_model ON traces(requested_model)")
+
+    def __call__(self, record: TraceRecord) -> None:
+        input_text = output_text = None
+        if self.wants_text and record._text is not None:
+            input_text = json.dumps(record._text[0], ensure_ascii=False, default=str)
+            output_text = record._text[1]
+        values = (
+            record.trace_id, record.run_id, record.timestamp, record.requested_model,
+            record.route, record.provider, record.provider_model_id, record.status,
+            int(record.cache_hit), record.latency_ms, record.attempt, record.input_tokens,
+            record.output_tokens, record.priced_cost, record.reported_cost, record.api_cost,
+            record.cached_tokens, int(record.cached_tokens_estimated), record.error_type,
+            json.dumps(record.tags, sort_keys=True), input_text, output_text,
+        )
+        with self._lock, self._connect() as db:
+            db.execute("""INSERT OR REPLACE INTO traces
+                (id, run_id, timestamp, requested_model, route, provider, provider_model_id,
+                 status, cache_hit, latency_ms, attempt, input_tokens, output_tokens,
+                 priced_cost, reported_cost, api_cost, cached_tokens, cached_tokens_estimated,
+                 error_type, tags, input, output)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", values)
+
+
 class RequestSpan:
     """One gateway request: the parent of every route attempt, so sinks can show a trace tree."""
 
@@ -91,9 +147,12 @@ class RequestSpan:
         self.handles = handles  # sink -> that sink's handle for this request
         self.attempts = 0
         self.cost = 0.0
+        self.api_cost = 0.0
 
     def end(self, output: dict[str, Any] | None = None, exception: BaseException | None = None) -> None:
         output = {**(output or {}), "attempts": self.attempts, "cost": self.cost}
+        if self.api_cost:
+            output["api_cost"] = self.api_cost
         for sink, handle in self.handles.items():
             try:
                 sink.end_request(handle, output, exception)
@@ -206,6 +265,7 @@ class Tracer:
                 record._request.cost += (
                     record.reported_cost if record.reported_cost is not None else record.priced_cost
                 ) or 0.0
+                record._request.api_cost += record.api_cost or 0.0
         if self.keep_in_memory:
             self.records.append(record)
         for sink in self.sinks:
@@ -223,6 +283,17 @@ class Tracer:
         }
 
 
+def format_cost(cost: float | None, api_cost: float | None = None) -> str:
+    """``$0.000000``; a free (subscription) call also shows its API-price equivalent: ``$0.000000 ($0.012345)``."""
+
+    if cost is None:
+        return "n/a"
+    text = f"${cost:.6f}"
+    if api_cost and not cost:
+        text += f" (${api_cost:.6f})"
+    return text
+
+
 class PrintTraceSink:
     """Print each attempt to stderr: route, tokens, cost and running total.
 
@@ -238,6 +309,7 @@ class PrintTraceSink:
         self.width = width
         self.wants_text = show_content
         self.total = 0.0
+        self.api_total = 0.0  # what free subscription calls would have cost at API prices
         self.count = 0
 
     def __call__(self, record: TraceRecord) -> None:
@@ -249,14 +321,18 @@ class PrintTraceSink:
             out = [head + "─" * max(4, self.width - len(head))]
         else:
             cost = record.reported_cost if record.reported_cost is not None else record.priced_cost
+            api_cost = None if record.cache_hit or cost else record.api_cost
             if record.cache_hit:
                 cost = 0.0  # a cache hit is not billed
             else:
                 self.total += cost or 0.0
-            shown = "n/a" if cost is None else f"${cost:.6f}"
+                self.api_total += api_cost or 0.0
             tag = " · cache hit" if record.cache_hit else ""
-            head = (f"── call {self.count} · {model} · {route} · in {record.input_tokens} / out {record.output_tokens} "
-                    f"tokens · cost {shown}{tag} · total ${self.total:.6f} ")
+            total = f"${self.total:.6f}" + (f" (${self.api_total:.6f})" if self.api_total else "")
+            cached = (f" ({record.cached_tokens}{'~' if record.cached_tokens_estimated else ''} cached)"
+                      if record.cached_tokens else "")
+            head = (f"── call {self.count} · {model} · {route} · in {record.input_tokens}{cached} / out {record.output_tokens} "
+                    f"tokens · cost {format_cost(cost, api_cost)}{tag} · total {total} ")
             out = [head + "─" * max(4, self.width - len(head))]
         if self.show_content and record._text is not None:
             messages, reply = record._text
@@ -287,8 +363,10 @@ class WandbTraceSink:
 
     def __init__(self, project: str = "llmgateway", entity: str | None = None, run_name: str | None = None,
                  run: Any = None, dir: str | None = None) -> None:
+        import os
+
+        owns_run = run is None
         if run is None:
-            import os
             from pathlib import Path
 
             import wandb
@@ -302,11 +380,12 @@ class WandbTraceSink:
         self.run = run
         self.total = 0.0
         self._init = (project, entity, run_name, dir)
-        self._owns_run = run is None
+        self._owns_run = owns_run
 
     def set_project(self, name: str | None) -> None:
         if not self._owns_run:
             return
+        import os
         project, entity, run_name, dir_ = self._init
         self.run.finish()
         import wandb
@@ -324,7 +403,8 @@ class WandbTraceSink:
             "requested_model": record.requested_model, "status": record.status, "cache_hit": record.cache_hit,
             "attempt": record.attempt, "latency_ms": record.latency_ms,
             "input_tokens": record.input_tokens, "output_tokens": record.output_tokens,
-            "cost": cost, "total_cost": self.total, "error_type": record.error_type,
+            "cached_tokens": record.cached_tokens, "cached_tokens_estimated": record.cached_tokens_estimated,
+            "cost": cost, "api_cost": record.api_cost, "total_cost": self.total, "error_type": record.error_type,
             "prompt_sha256": record.prompt_sha256, **{f"tag/{k}": v for k, v in record.tags.items()},
         })
 
@@ -349,6 +429,7 @@ class WeaveTraceSink:
         self.content = content
         self.wants_text = content
         self.name_tag = name_tag
+        self.op_name = op_name
         self._default = (project, entity)
         self._owns_init = op is None
         if op is None:
@@ -357,9 +438,9 @@ class WeaveTraceSink:
             self.client = weave.init(f"{entity}/{project}" if entity else project,
                                      settings={"implicitly_patch_integrations": False})
 
-            @weave.op(name=op_name)
+            @weave.op(name=self.op_name)
             def op(**fields: Any) -> dict[str, Any]:  # noqa: ARG001 - inputs are what Weave records
-                return {"status": fields["status"], "cost": fields["cost"]}
+                return {"status": fields["status"], "cost": fields["cost"], "api_cost": fields.get("api_cost")}
 
         self.op = op
         self.total = 0.0
@@ -373,6 +454,12 @@ class WeaveTraceSink:
         project = name or project
         self.client = weave.init(f"{entity}/{project}" if entity else project,
                                  settings={"implicitly_patch_integrations": False})
+
+        @weave.op(name=self.op_name)
+        def op(**fields: Any) -> dict[str, Any]:  # noqa: ARG001 - inputs are what Weave records
+            return {"status": fields["status"], "cost": fields["cost"], "api_cost": fields.get("api_cost")}
+
+        self.op = op
 
     def begin_request(self, model: str, tags: dict[str, str], messages: Any = None) -> Any:
         """Open the parent call: one request = one Weave trace, with an attempt span per route tried."""
@@ -409,7 +496,7 @@ class WeaveTraceSink:
             litellm_model=record.litellm_model, route=record.route, provider=record.provider,
             status=record.status, cache_hit=record.cache_hit, attempt=record.attempt,
             latency_ms=record.latency_ms, input_tokens=record.input_tokens,
-            output_tokens=record.output_tokens, cost=cost, total_cost=self.total,
+            output_tokens=record.output_tokens, cost=cost, api_cost=record.api_cost, total_cost=self.total,
             error_type=record.error_type, prompt_sha256=record.prompt_sha256, tags=record.tags,
             **({"input": record._text[0], "output": record._text[1]} if self.content and record._text else {}),
         )
@@ -428,7 +515,8 @@ class WeaveTraceSink:
         output: dict[str, Any] = {
             "status": record.status, "cache_hit": record.cache_hit, "latency_ms": record.latency_ms,
             "input_tokens": record.input_tokens, "output_tokens": record.output_tokens,
-            "cost": cost, "total_cost": self.total, "error_type": record.error_type,
+            "cached_tokens": record.cached_tokens, "cached_tokens_estimated": record.cached_tokens_estimated,
+            "cost": cost, "api_cost": record.api_cost, "total_cost": self.total, "error_type": record.error_type,
         }
         if self.content and record._text:
             inputs["input"], output["output"] = record._text[0], record._text[1]

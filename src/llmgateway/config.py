@@ -16,7 +16,7 @@ from llmgateway.cache import ResponseCache
 from llmgateway.catalog import JsonFetcher
 from llmgateway.client import LiteLLMTransport, LLMClient, SubscriptionProxy, split_subscription_providers
 from llmgateway.selector import RouteSelector, SelectionPolicy
-from llmgateway.tracing import JsonlTraceSink, PrintTraceSink, Tracer, WandbTraceSink, WeaveTraceSink
+from llmgateway.tracing import JsonlTraceSink, PrintTraceSink, SQLiteTraceSink, Tracer, WandbTraceSink, WeaveTraceSink
 
 _POLICY_KEYS = {
     "providers", "require_credentials", "excluded_quantizations", "allowed_variants",
@@ -41,7 +41,7 @@ def project_files(trace_cfg: dict[str, Any]) -> dict[str, str]:
     }
 
 
-_SECTIONS = {"policy_file", "policy", "client", "cache", "trace", "catalog", "subscription"}
+_SECTIONS = {"policy_file", "policy", "server", "client", "cache", "trace", "catalog", "subscription"}
 _SECRET_KEYS = {"api_key", "apikey", "token", "access_token", "auth_token", "secret", "password"}
 _SECRET_SUFFIXES = ("_api_key", "_secret", "_password", "_access_token", "_auth_token")
 
@@ -67,6 +67,12 @@ def load_config(path: str | Path) -> dict[str, Any]:
         raise TypeError(f"config must be a mapping: {path}")
     _reject_unknown("config", payload, _SECTIONS)
     _reject_secrets(payload)
+    server = payload.get("server") or {}
+    if not isinstance(server, dict):
+        raise TypeError("server must be a mapping")
+    _reject_unknown("server", server, {"host", "port", "policy_dir"})
+    if "port" in server and (not isinstance(server["port"], int) or not 1 <= server["port"] <= 65535):
+        raise ValueError("server.port must be an integer between 1 and 65535")
     policy_file = payload.get("policy_file")
     if policy_file:  # relative paths resolve against the config file; inline `policy:` keys override
         target = Path(policy_file).expanduser()
@@ -95,7 +101,8 @@ def policy_from_config(config: dict[str, Any]) -> SelectionPolicy:
 
 
 def build_client(
-    config: dict[str, Any] | str | Path, *, env_file: str | Path | None = ".env", **overrides: Any
+    config: dict[str, Any] | str | Path, *, env_file: str | Path | None = ".env",
+    policy_file: str | Path | None = None, **overrides: Any
 ) -> LLMClient:
     """Build an ``LLMClient`` from a parsed config mapping or a YAML path.
 
@@ -111,6 +118,11 @@ def build_client(
 
     if not isinstance(config, dict):
         config = load_config(config)
+    if policy_file is not None:
+        selected = yaml.safe_load(Path(policy_file).read_text(encoding="utf-8")) or {}
+        if not isinstance(selected, dict):
+            raise TypeError(f"policy file must be a mapping: {policy_file}")
+        config = {**config, "policy": selected}
     catalog = dict(config.get("catalog") or {})
     _reject_unknown("catalog", catalog, {"cache_dir", "ttl_hours", "use_disk_cache"})
     fetcher = JsonFetcher(
@@ -142,9 +154,20 @@ def build_client(
         cache = ResponseCache(cache_cfg["path"], ttl_seconds=cache_cfg.get("ttl_seconds"))
 
     trace_cfg = dict(config.get("trace") or {})
-    _reject_unknown("trace", trace_cfg, {"enabled", "path", "keep_in_memory", "run_id", "print_cost", "wandb", "weave", "project_file", "local_project_file"})
+    _reject_unknown("trace", trace_cfg, {"enabled", "path", "sqlite", "keep_in_memory", "run_id", "print_cost", "wandb", "weave", "project_file", "local_project_file"})
     enabled = trace_cfg.get("enabled", True)  # master switch: false = no sinks, nothing recorded
     sinks: list = [JsonlTraceSink(trace_cfg["path"])] if enabled and trace_cfg.get("path") else []
+    sqlite_cfg = trace_cfg.get("sqlite", True) if enabled else False
+    if sqlite_cfg:
+        if sqlite_cfg is True:
+            sqlite_cfg = {}
+        elif isinstance(sqlite_cfg, str):
+            sqlite_cfg = {"path": sqlite_cfg}
+        else:
+            sqlite_cfg = dict(sqlite_cfg)
+        _reject_unknown("trace.sqlite", sqlite_cfg, {"path", "content"})
+        sinks.append(SQLiteTraceSink(sqlite_cfg.get("path", ".llmgateway/traces.sqlite"),
+                                     content=sqlite_cfg.get("content", True)))
     print_cfg = trace_cfg.get("print_cost") if enabled else None
     if print_cfg:
         sinks.append(PrintTraceSink(show_content=print_cfg == "content"))
