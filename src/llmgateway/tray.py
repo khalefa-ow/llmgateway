@@ -1,8 +1,9 @@
 """One system tray icon that runs every gateway profile in a folder and controls each one.
 
 A profile is one ``llmgateway*.yaml`` file in the base folder. Each runs as its own hidden ``serve`` child
-whose working directory is the profile's state folder, ``.llmgateway/profiles/<name>/``: relative paths in
-its config (JSONL traces, response cache, W&B files, the local trace-project file) land there, and its log
+whose working directory is the profile's state folder, ``.llmgateway/profiles/<name>/``: its files (JSONL and
+SQLite traces, response cache, W&B files, the local trace-project file) land directly there, because a
+configured ``.llmgateway/<x>`` path means ``<that folder>/<x>`` in a profile (see ``config.state_path``), and its log
 is ``server.log`` there. So profiles never share traces, cache or trace project.
 
 Every request a profile serves is tagged ``profile=<name>``. The tray also runs ``llmgateway search`` on
@@ -30,6 +31,7 @@ MAX_RECENT = 8
 STATE_FILE = "tray.json"  # in <base>/.llmgateway: recent projects and per-profile settings
 PROFILE_ENV = "LLMGATEWAY_PROFILE"  # set on each `serve` child: its profile name, used as a trace tag
 STATE_ENV = "LLMGATEWAY_TRAY_STATE"  # set on each `serve` child: the shared tray.json
+FOLDER_ENV = "LLMGATEWAY_STATE_DIR"  # set on each `serve` child: its own folder (see config.state_path)
 
 COLORS = {"running": (46, 160, 67), "starting": (219, 154, 4), "external": (56, 132, 244),
           "stopped": (140, 140, 140), "crashed": (207, 34, 46), "invalid": (207, 34, 46)}
@@ -214,8 +216,9 @@ class TraceProject:
     switching one profile never moves another. A running gateway picks up a change on its next request.
     """
 
-    def __init__(self, config: Path | None, workdir: Path, state: TrayState | None = None) -> None:
-        from llmgateway.config import load_config, project_files
+    def __init__(self, config: Path | None, workdir: Path, state: TrayState | None = None,
+                 state_dir: Path | None = None) -> None:
+        from llmgateway.config import DEFAULT_LOCAL_PROJECT_FILE, DEFAULT_PROJECT_FILE, load_config, state_path
 
         try:
             cfg = load_config(config) if config and config.is_file() else {}
@@ -223,8 +226,9 @@ class TraceProject:
             cfg = {}
         trace = cfg.get("trace") or {}
         self.files = {}
-        for scope, path in project_files(trace).items():
-            path = Path(path).expanduser()
+        scopes = {"local": state_path(trace.get("local_project_file") or DEFAULT_LOCAL_PROJECT_FILE, state_dir),
+                  "global": Path(trace.get("project_file") or DEFAULT_PROJECT_FILE).expanduser()}
+        for scope, path in scopes.items():
             self.files[scope] = path if path.is_absolute() else workdir / path  # the gateway runs in workdir
         weave = trace.get("weave")
         self.default = (weave.get("project") if isinstance(weave, dict) else None) or "llmgateway"
@@ -291,7 +295,7 @@ class Profile:
         self.error: str | None = None
         self.mtime: int | None = None
         self.port: int | None = None
-        self.project = TraceProject(None, self.dir, state)
+        self.project = TraceProject(None, self.dir, state, state_dir=self.dir)
         self.load()
 
     def load(self) -> None:
@@ -311,13 +315,13 @@ class Profile:
         shown = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
         cmd = serve_command(port, host, str(self.path), str(self.env_file), self.dir)
         url = f"http://{shown}:{port}"
-        env = {PROFILE_ENV: self.name, STATE_ENV: str(self.state.path)}
+        env = {PROFILE_ENV: self.name, STATE_ENV: str(self.state.path), FOLDER_ENV: str(self.dir)}
         if self.gateway is None:
             self.gateway = Gateway(cmd, self.dir, url, self.dir / "server.log", env)
         else:
             self.gateway.cmd, self.gateway.url = cmd, url
         self.port, self.error = port, None
-        self.project = TraceProject(self.path, self.dir, self.state)
+        self.project = TraceProject(self.path, self.dir, self.state, state_dir=self.dir)
 
     def changed(self) -> bool:
         try:

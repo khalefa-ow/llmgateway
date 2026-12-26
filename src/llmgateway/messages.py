@@ -16,7 +16,7 @@ from dataclasses import replace
 from typing import Any
 
 from llmgateway.catalog import Offer
-from llmgateway.client import SUBSCRIPTION_SOURCE, TransportResult
+from llmgateway.client import SUBSCRIPTION_SOURCE, TransportResult, split_subscription_providers
 
 UPSTREAM_ENV = "LLMGATEWAY_ANTHROPIC_URL"
 DEFAULT_UPSTREAM = "https://api.anthropic.com"
@@ -44,6 +44,30 @@ def is_subscription(headers: Mapping[str, str]) -> bool:
 
     lowered = {k.lower(): v for k, v in headers.items()}
     return not lowered.get("x-api-key") and lowered.get("authorization", "").lower().startswith("bearer ")
+
+
+def refusal(client: Any, subscription: bool) -> str | None:
+    """Why this profile's routing policy refuses Claude Code, or None when it allows it.
+
+    A subscription login needs ``sub/anthropic`` (or ``sub``) in ``policy.providers``; an API key needs
+    ``anthropic``. A policy without a ``providers`` list allows both.
+    """
+
+    providers = getattr(getattr(getattr(client, "selector", None), "policy", None), "providers", None)
+    if providers is None:
+        return None
+    subs, paid = split_subscription_providers(providers)
+    if subscription and "anthropic" not in subs:
+        return "this gateway profile does not allow Claude subscriptions (add sub/anthropic to policy.providers)"
+    if not subscription and "anthropic" not in (paid or ()):
+        return "this gateway profile does not allow Anthropic API keys (add anthropic to policy.providers)"
+    return None
+
+
+def anthropic_error(message: str) -> dict[str, Any]:
+    """An error in Anthropic's own shape, so Claude Code shows the message."""
+
+    return {"type": "error", "error": {"type": "permission_error", "message": message}}
 
 
 def conversation(body: dict[str, Any]) -> list[dict[str, Any]]:

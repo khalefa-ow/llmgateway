@@ -289,6 +289,9 @@ def create_app(client: LLMClient, models: list[str] | None, key: str | None, loc
         if request.headers.get("user-agent", "").startswith("claude-cli"):
             tags.setdefault("name", "claude-code")
         subscription = messages_api.is_subscription(request.headers)
+        refused = messages_api.refusal(client, subscription)
+        if refused:
+            return JSONResponse(messages_api.anthropic_error(refused), 403)
         offer = await asyncio.to_thread(messages_api.route, client, model, subscription)
 
         loop = asyncio.get_running_loop()

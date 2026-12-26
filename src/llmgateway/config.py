@@ -32,11 +32,25 @@ DEFAULT_PROJECT_FILE = os.environ.get("LLMGATEWAY_PROJECT_FILE") or (
 DEFAULT_LOCAL_PROJECT_FILE = ".llmgateway/project.json"  # relative to the gateway's working directory
 
 
+STATE_DIR_ENV = "LLMGATEWAY_STATE_DIR"  # set by the tray on each profile: that profile's own folder
+
+
+def state_path(path: str | Path, state_dir: str | Path | None = None) -> Path:
+    """Where a configured path lives. In a tray profile, ``.llmgateway/<x>`` means ``<profile folder>/<x>``,
+    so each profile keeps its files directly in its own folder; other paths are unchanged."""
+
+    target = Path(path).expanduser()
+    state_dir = state_dir or os.environ.get(STATE_DIR_ENV)
+    if state_dir and not target.is_absolute() and target.parts[:1] == (".llmgateway",):
+        return Path(state_dir, *target.parts[1:])
+    return target
+
+
 def project_files(trace_cfg: dict[str, Any]) -> dict[str, str]:
     """Scope -> file, highest precedence first."""
 
     return {
-        "local": trace_cfg.get("local_project_file") or DEFAULT_LOCAL_PROJECT_FILE,
+        "local": str(state_path(trace_cfg.get("local_project_file") or DEFAULT_LOCAL_PROJECT_FILE)),
         "global": trace_cfg.get("project_file") or DEFAULT_PROJECT_FILE,
     }
 
@@ -151,12 +165,12 @@ def build_client(
     if cache_cfg.get("enabled", False):
         if not cache_cfg.get("path"):
             raise ValueError("cache.path is required when cache.enabled is true")
-        cache = ResponseCache(cache_cfg["path"], ttl_seconds=cache_cfg.get("ttl_seconds"))
+        cache = ResponseCache(state_path(cache_cfg["path"]), ttl_seconds=cache_cfg.get("ttl_seconds"))
 
     trace_cfg = dict(config.get("trace") or {})
     _reject_unknown("trace", trace_cfg, {"enabled", "path", "sqlite", "keep_in_memory", "run_id", "print_cost", "wandb", "weave", "project_file", "local_project_file"})
     enabled = trace_cfg.get("enabled", True)  # master switch: false = no sinks, nothing recorded
-    sinks: list = [JsonlTraceSink(trace_cfg["path"])] if enabled and trace_cfg.get("path") else []
+    sinks: list = [JsonlTraceSink(state_path(trace_cfg["path"]))] if enabled and trace_cfg.get("path") else []
     sqlite_cfg = trace_cfg.get("sqlite", True) if enabled else False
     if sqlite_cfg:
         if sqlite_cfg is True:
@@ -166,7 +180,7 @@ def build_client(
         else:
             sqlite_cfg = dict(sqlite_cfg)
         _reject_unknown("trace.sqlite", sqlite_cfg, {"path", "content"})
-        sinks.append(SQLiteTraceSink(sqlite_cfg.get("path", ".llmgateway/traces.sqlite"),
+        sinks.append(SQLiteTraceSink(state_path(sqlite_cfg.get("path", ".llmgateway/traces.sqlite")),
                                      content=sqlite_cfg.get("content", True)))
     print_cfg = trace_cfg.get("print_cost") if enabled else None
     if print_cfg:
@@ -175,6 +189,8 @@ def build_client(
     if wandb_cfg:
         wandb_cfg = {} if wandb_cfg is True else dict(wandb_cfg)
         _reject_unknown("trace.wandb", wandb_cfg, {"project", "entity", "run_name", "dir"})
+        if os.environ.get(STATE_DIR_ENV) and not os.environ.get("WANDB_DIR"):
+            wandb_cfg["dir"] = str(state_path(wandb_cfg.get("dir") or ".llmgateway"))
         sinks.append(WandbTraceSink(**wandb_cfg))
     weave_cfg = trace_cfg.get("weave") if enabled else None
     if weave_cfg:

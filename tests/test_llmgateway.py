@@ -904,3 +904,21 @@ def test_service_tray_command(tmp_path):
                            str(tmp_path.resolve()), "--env-file", str((tmp_path / ".env").resolve())]
     assert service.pid_path(tmp_path) == tmp_path / ".llmgateway" / "tray.pid"
     assert service.run_value_name(tmp_path) == f"llmgateway ({tmp_path.resolve().name})"
+
+
+def test_profile_files_sit_directly_in_its_folder(tmp_path, monkeypatch):
+    from llmgateway.config import state_path
+    from llmgateway.search import local_databases
+
+    folder = tmp_path / ".llmgateway" / "profiles" / "work"
+    monkeypatch.delenv("LLMGATEWAY_STATE_DIR", raising=False)
+    assert state_path(".llmgateway/traces.sqlite") == Path(".llmgateway/traces.sqlite")  # not in a profile
+    monkeypatch.setenv("LLMGATEWAY_STATE_DIR", str(folder))
+    assert state_path(".llmgateway/traces.sqlite") == folder / "traces.sqlite"
+    assert state_path(".llmgateway") == folder
+    assert state_path("other/x.db") == Path("other/x.db")
+    assert state_path(tmp_path / "abs.db") == tmp_path / "abs.db"
+
+    folder.mkdir(parents=True)
+    (folder / "traces.sqlite").write_bytes(b"")
+    assert local_databases(tmp_path) == {"local:work": folder / "traces.sqlite"}

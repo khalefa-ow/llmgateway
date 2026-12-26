@@ -468,3 +468,31 @@ def test_local_traces_read_files_written_before_request_ids(tmp_path):
     reader = LocalTraceReader(db)
     assert [r["input"][0]["content"] for r in reader.rows()] == ["second", "first"]
     assert "first" in reader.content("a0") and "second" not in reader.content("a0")
+
+
+@pytest.mark.parametrize("providers, login, allowed", [
+    (None, "subscription", True),
+    (("sub/openai",), "subscription", False),
+    (("sub/openai",), "api", False),
+    (("sub/anthropic",), "subscription", True),
+    (("sub/anthropic",), "api", False),
+    (("sub",), "subscription", True),
+    (("anthropic",), "api", True),
+    (("anthropic",), "subscription", False),
+])
+def test_claude_code_follows_profile_policy(tmp_path, providers, login, allowed):
+    seen = []
+    headers = {"x-llmgateway-key": "test", "anthropic-version": "1",
+               **({"authorization": "Bearer sk-ant-oat"} if login == "subscription" else {"x-api-key": "sk-ant-api"})}
+    client = LLMClient(selector=SimpleNamespace(rank=lambda model, **kw: [], policy=SimpleNamespace(providers=providers)),
+                       tracer=Tracer())
+    app = create_app(client, None, "test", upstream_http=anthropic_upstream(seen, stream=False))
+    with TestClient(app) as http:
+        reply = http.post("/v1/messages", headers=headers,
+                          json={"model": "claude-test", "messages": [{"role": "user", "content": "hi"}]})
+    if allowed:
+        assert reply.status_code == 200 and len(seen) == 1
+    else:
+        assert reply.status_code == 403 and not seen  # never reaches Anthropic
+        assert reply.json()["error"]["type"] == "permission_error"
+        assert "policy.providers" in reply.json()["error"]["message"]

@@ -77,11 +77,11 @@ def local_databases(base: Path) -> dict[str, Path]:
     """Discover the gateway database and each tray profile's database under the base directory."""
 
     paths = [base / ".llmgateway" / "traces.sqlite"]
-    paths += list((base / ".llmgateway" / "profiles").glob("*/.llmgateway/traces.sqlite"))
+    paths += list((base / ".llmgateway" / "profiles").glob("*/traces.sqlite"))
     result = {}
     for path in paths:
         if path.is_file():
-            name = path.parent.parent.name if path.parent.name == ".llmgateway" else base.name
+            name = path.parent.name if path.parent.parent.name == "profiles" else base.name
             result[f"local:{name}"] = path
     return result
 
