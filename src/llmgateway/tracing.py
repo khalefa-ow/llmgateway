@@ -42,6 +42,7 @@ class TraceRecord:
     error_type: str | None = None
     tags: dict[str, str] = field(default_factory=dict)  # caller metadata; must be non-sensitive
     trace_id: str = field(default_factory=lambda: uuid4().hex)
+    request_id: str | None = None  # the gateway request this attempt belongs to (one per client call)
     timestamp: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     # In-memory only, for console display. Never serialized (see to_dict).
     _text: tuple[Any, str | None] | None = field(default=None, repr=False, compare=False)
@@ -112,8 +113,12 @@ class SQLiteTraceSink:
                 input_tokens INTEGER, output_tokens INTEGER, priced_cost REAL,
                 reported_cost REAL, api_cost REAL, cached_tokens INTEGER,
                 cached_tokens_estimated INTEGER, error_type TEXT, tags TEXT,
-                input TEXT, output TEXT
+                input TEXT, output TEXT, request_id TEXT
             )""")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(traces)")}
+            if "request_id" not in columns:  # files written before requests had their own id
+                db.execute("ALTER TABLE traces ADD COLUMN request_id TEXT")
+            db.execute("CREATE INDEX IF NOT EXISTS traces_request ON traces(request_id)")
             db.execute("CREATE INDEX IF NOT EXISTS traces_time ON traces(timestamp DESC)")
             db.execute("CREATE INDEX IF NOT EXISTS traces_run ON traces(run_id)")
             db.execute("CREATE INDEX IF NOT EXISTS traces_model ON traces(requested_model)")
@@ -129,15 +134,15 @@ class SQLiteTraceSink:
             int(record.cache_hit), record.latency_ms, record.attempt, record.input_tokens,
             record.output_tokens, record.priced_cost, record.reported_cost, record.api_cost,
             record.cached_tokens, int(record.cached_tokens_estimated), record.error_type,
-            json.dumps(record.tags, sort_keys=True), input_text, output_text,
+            json.dumps(record.tags, sort_keys=True), input_text, output_text, record.request_id,
         )
         with self._lock, self._connect() as db:
             db.execute("""INSERT OR REPLACE INTO traces
                 (id, run_id, timestamp, requested_model, route, provider, provider_model_id,
                  status, cache_hit, latency_ms, attempt, input_tokens, output_tokens,
                  priced_cost, reported_cost, api_cost, cached_tokens, cached_tokens_estimated,
-                 error_type, tags, input, output)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", values)
+                 error_type, tags, input, output, request_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", values)
 
 
 class RequestSpan:
@@ -145,6 +150,7 @@ class RequestSpan:
 
     def __init__(self, handles: dict[Any, Any]) -> None:
         self.handles = handles  # sink -> that sink's handle for this request
+        self.id = uuid4().hex
         self.attempts = 0
         self.cost = 0.0
         self.api_cost = 0.0

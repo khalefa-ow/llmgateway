@@ -183,6 +183,11 @@ class LocalTraceReader:
         self.db = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
 
+    @property
+    def has_request(self) -> bool:
+        # Files from before requests had their own id lack the column until a new gateway opens them.
+        return "request_id" in {row[1] for row in self.db.execute("PRAGMA table_info(traces)")}
+
     @staticmethod
     def _attempt(row: Any) -> dict:
         data = dict(row)
@@ -197,15 +202,19 @@ class LocalTraceReader:
     def rows(self, keep: Match | None = None, limit: int = 20, scan: int = 3000) -> list[dict]:
         raw = self.db.execute("SELECT * FROM traces ORDER BY timestamp DESC LIMIT ?", (scan,)).fetchall()
         groups: dict[str, list[dict]] = {}
+        has_request = self.has_request
         for item in raw:
             attempt = self._attempt(item)
-            groups.setdefault(str(item["run_id"]), []).append(attempt)
+            # One entry per gateway request. Older rows carry no request id: each attempt stands alone,
+            # because run_id is shared by every call a gateway process makes.
+            request_id = item["request_id"] if has_request else None
+            groups.setdefault(str(request_id or item["id"]), []).append(attempt)
         result = []
-        for run_id, attempts in groups.items():
+        for request_id, attempts in groups.items():
             attempts.sort(key=lambda item: item.get("timestamp") or "")
             chosen = next((a for a in reversed(attempts) if a.get("status") == "succeeded"), attempts[-1])
             row = dict(chosen)
-            row.update({"id": run_id, "attempts": attempts, "lazy": False,
+            row.update({"id": request_id, "attempts": attempts, "lazy": False,
                         "started_at": attempts[0].get("timestamp") or ""})
             input_data = next((a.get("input") for a in attempts if a.get("input")), None)
             output_data = next((a.get("output") for a in reversed(attempts) if a.get("output") is not None), None)
@@ -220,8 +229,12 @@ class LocalTraceReader:
                 result.append(row)
         return result[:limit]
 
-    def content(self, run_id: str) -> str | None:
-        rows = self.db.execute("SELECT * FROM traces WHERE run_id = ? ORDER BY timestamp", (run_id,)).fetchall()
+    def content(self, request_id: str) -> str | None:
+        if self.has_request:
+            rows = self.db.execute("SELECT * FROM traces WHERE request_id = ? OR (request_id IS NULL AND id = ?) "
+                                   "ORDER BY timestamp", (request_id, request_id)).fetchall()
+        else:
+            rows = self.db.execute("SELECT * FROM traces WHERE id = ?", (request_id,)).fetchall()
         if not rows:
             return None
         attempts = [self._attempt(row) for row in rows]
@@ -282,6 +295,10 @@ def response_text(output: Any) -> str:
                 parts.append(f"[tool call] {item.get('name')} {item.get('arguments') or item.get('input') or ''}")
         if parts:
             return "\n".join(parts)
+    if isinstance(response, dict) and isinstance(response.get("content"), list):  # Anthropic message
+        text = _content_text(response["content"])
+        if text:
+            return text
     return _pretty(output)
 
 
@@ -306,10 +323,23 @@ def _content_text(content: Any) -> str:
         if isinstance(part, str):
             parts.append(part)
         elif isinstance(part, dict):
+            kind = part.get("type")
             if part.get("text") is not None:
                 parts.append(str(part["text"]))
-            elif part.get("type") in {"input_image", "image_url"}:
-                parts.append("[image]")
+            elif kind in {"input_image", "image_url", "image", "document"}:
+                parts.append(f"[{kind.removeprefix('input_')}]")
+            elif kind in {"tool_use", "server_tool_use"}:  # Anthropic (Claude Code)
+                parts.append(f"[tool call] {part.get('name')} {_pretty(part.get('input'))}")
+            elif kind in {"tool_result", "web_search_tool_result"}:
+                parts.append(f"[tool output]\n{_content_text(part.get('content'))}")
+            elif kind == "thinking":
+                parts.append(f"[thinking]\n{part.get('thinking') or ''}")
+            elif kind == "redacted_thinking":
+                parts.append("[thinking] (redacted)")
+            elif kind == "tool_addition":  # Claude Code lists its tools inside the conversation
+                tool = part.get("tool") or {}
+                definition = tool.get("definition") or {}
+                parts.append(f"[tool available] {definition.get('name') or tool.get('name') or tool.get('type')}")
             else:
                 parts.append(_pretty(part))
     return "\n".join(parts)
@@ -378,10 +408,14 @@ def added_from(messages: Any) -> int:
         if isinstance(item, dict) and (item.get("type") in MODEL_ITEMS or item.get("role") == "assistant"):
             return i + 1
     # First turn: the trailing user items (instructions and tool lists before them are not news).
+    # Claude Code may end with a system item (its environment and tools) after the user's message.
     i = len(messages)
+    while i > 0 and isinstance(messages[i - 1], dict) and messages[i - 1].get("role") == "system":
+        i -= 1
+    end = i
     while i > 0 and isinstance(messages[i - 1], dict) and messages[i - 1].get("role") == "user":
         i -= 1
-    return i if i < len(messages) else 0
+    return i if i < end else 0
 
 
 def _render_messages(messages: Any, start: int = 0) -> str:
@@ -399,8 +433,9 @@ def _last_user_text(messages: Any) -> str:
     for item in reversed(messages if isinstance(messages, list) else []):
         if isinstance(item, dict) and item.get("role") == "user":
             content = item.get("content")
-            if isinstance(content, list):
-                content = " ".join(str(c.get("text", "")) for c in content if isinstance(c, dict))
+            if isinstance(content, list):  # skip Claude Code's system reminders: label with what was typed
+                content = " ".join(str(c.get("text", "")) for c in content if isinstance(c, dict)
+                                   and not str(c.get("text", "")).lstrip().startswith("<system-reminder>"))
             return " ".join(str(content or "").split())
     return ""
 

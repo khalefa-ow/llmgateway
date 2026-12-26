@@ -1,14 +1,16 @@
-"""Stateless Responses API adapter for local Codex clients."""
+"""Stateless Responses API adapter for Codex, and an Anthropic Messages pass-through for Claude Code."""
 
 import asyncio
 import json
 import logging
 import secrets
+import threading
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 
+from llmgateway import messages as messages_api
 from llmgateway.client import LLMClient, TransportResult, parse_subscription
 from llmgateway.selector import NoOfferError
 from llmgateway.webui import PAGE
@@ -23,6 +25,7 @@ FIELDS = {
     "truncation", "prompt_cache_key", "service_tier",
 }
 TERMINAL = {"response.completed", "response.incomplete", "response.failed"}
+KEY_HEADER = "x-llmgateway-key"
 
 
 def request_response(call, offer, messages, options, publish, transport):
@@ -109,7 +112,7 @@ def is_local(host: str | None) -> bool:
 
 
 def create_app(client: LLMClient, models: list[str] | None, key: str | None, local_without_key: bool = True,
-               profile: str | None = None) -> FastAPI:
+               profile: str | None = None, upstream_http: Any = None) -> FastAPI:
     """``key`` guards every data call; callers on this machine skip it when ``local_without_key`` is set.
     With no key at all only this machine may call. ``profile`` (the tray's profile name) tags every request."""
 
@@ -123,13 +126,18 @@ def create_app(client: LLMClient, models: list[str] | None, key: str | None, loc
             return HTMLResponse(PAGE)
         if local_without_key and is_local(request.client.host if request.client else None):
             return await call_next(request)
-        if not key or not secrets.compare_digest(request.headers.get("authorization", "").encode(),
-                                                 f"Bearer {key}".encode()):
+        # Claude Code's Authorization header carries its own Anthropic login, so it sends the gateway
+        # key as "x-llmgateway-key" (ANTHROPIC_CUSTOM_HEADERS); other clients use Authorization.
+        own = request.headers.get(KEY_HEADER)
+        supplied = f"Bearer {own}" if own else request.headers.get("authorization", "")
+        if not key or not secrets.compare_digest(supplied.encode(), f"Bearer {key}".encode()):
             return error("Invalid gateway key", 401)
         return await call_next(request)
 
     @app.get("/v1/models")
-    def list_models():
+    async def list_models(request: Request):
+        if anthropic_request(request):  # Claude Code asks Anthropic which models it may use
+            return await relay(request, "v1/models")
         return {"object": "list", "data": [
             {"id": model, "object": "model", "created": 0, "owned_by": "llmgateway"}
             for model in models or []
@@ -228,6 +236,108 @@ def create_app(client: LLMClient, models: list[str] | None, key: str | None, loc
             return error("Could not load the trace", 502)
         return error("No such trace", 404) if page is None else HTMLResponse(page)
 
+    def request_tags(request: Request, trace: dict) -> dict:
+        # Clients that cannot add body fields (e.g. Codex, Claude Code) tag calls with
+        # "X-Trace-<key>: <value>" headers. Body values win over headers with the same key.
+        trace = {
+            **{k[len(TRACE_HEADER):]: v for k, v in request.headers.items()
+               if k.startswith(TRACE_HEADER) and len(k) > len(TRACE_HEADER)},
+            **trace,
+        }
+        # Record the listener that accepted this request so traces from multiple gateway ports can
+        # be combined and distinguished in the search view.
+        incoming_port = request.url.port or (request.scope.get("server") or (None, None))[1]
+        if incoming_port is not None:
+            trace["incoming_port"] = str(incoming_port)
+        source_port = request.client.port if request.client is not None else None
+        if source_port is not None:
+            trace["source_port"] = str(source_port)
+        if profile:  # which tray profile served it: one search covers every profile
+            trace["profile"] = profile
+        return trace
+
+    def anthropic_request(request: Request) -> bool:
+        return "anthropic-version" in request.headers or "x-api-key" in request.headers
+
+    async def relay(request: Request, path: str) -> Response:
+        """Forward one call to Anthropic untraced (token counting, model lists and the like)."""
+        url = f"{messages_api.upstream()}/{path}" + (f"?{request.url.query}" if request.url.query else "")
+        headers = messages_api.forward_headers(request.headers, TRACE_HEADER)
+        try:
+            status, content, reply = await asyncio.to_thread(
+                messages_api.forward, request.method, url, await request.body(), headers, upstream_http)
+        except Exception:  # noqa: BLE001
+            log.warning("could not reach Anthropic for %s", path, exc_info=True)
+            return error("Could not reach Anthropic", 502)
+        return Response(content, status, headers=reply)
+
+    @app.post("/v1/messages")
+    async def messages(request: Request):
+        """Claude Code (ANTHROPIC_BASE_URL=this gateway): passed through to Anthropic, and traced."""
+        raw = await request.body()
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            return error("Expected a JSON body", 400)
+        model = body.get("model") if isinstance(body, dict) else None
+        if not isinstance(model, str) or not model.strip():
+            return error("Provide a non-empty model ID", 400)
+        if models is not None and model not in models:
+            return error("Model not enabled", 404)
+        tags = request_tags(request, {})
+        tags["api"] = "messages"
+        if request.headers.get("user-agent", "").startswith("claude-cli"):
+            tags.setdefault("name", "claude-code")
+        subscription = messages_api.is_subscription(request.headers)
+        offer = await asyncio.to_thread(messages_api.route, client, model, subscription)
+
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue = asyncio.Queue()
+        cancelled = threading.Event()
+
+        def emit(*item):
+            loop.call_soon_threadsafe(queue.put_nowait, item)
+
+        transport = messages_api.PassThrough(
+            f"{messages_api.upstream()}/v1/messages" + (f"?{request.url.query}" if request.url.query else ""),
+            raw, messages_api.forward_headers(request.headers, TRACE_HEADER), emit, cancelled, upstream_http)
+
+        def run():
+            try:
+                client.complete(model, messages_api.conversation(body), offers=[offer], use_cache=False,
+                                tags={k: str(v) for k, v in tags.items()}, _transport=transport)
+                emit("end")
+            except messages_api.UpstreamError as exc:
+                emit("error", exc.status, exc.body, exc.headers)
+            except messages_api.Cancelled:
+                emit("end")
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Anthropic request for %s failed: %s", model, exc)
+                emit("failed")
+
+        worker = loop.run_in_executor(None, run)
+        first = await queue.get()
+        if first[0] == "error":
+            _, status, content, reply = first
+            return Response(content, status, headers=reply)
+        if first[0] != "start":
+            await worker
+            return error("Could not reach Anthropic", 502)
+        _, status, reply = first
+
+        async def body_stream():
+            try:
+                while (item := await queue.get())[0] == "chunk":
+                    yield item[1]
+            finally:
+                cancelled.set()  # Claude Code hung up (Esc): stop reading from Anthropic
+
+        return StreamingResponse(body_stream(), status, headers=reply)
+
+    @app.post("/v1/messages/count_tokens")
+    async def count_tokens(request: Request):
+        return await relay(request, "v1/messages/count_tokens")
+
     @app.post("/v1/responses")
     async def respond(body: dict, request: Request):
         model = body.get("model")
@@ -257,23 +367,7 @@ def create_app(client: LLMClient, models: list[str] | None, key: str | None, loc
             for k, v in trace.items()
         ):
             return error("trace must be an object with scalar values", 400)
-        # Clients that cannot add body fields (e.g. Codex) tag calls with "X-Trace-<key>: <value>"
-        # headers. Body values win over headers with the same key.
-        trace = {
-            **{k[len(TRACE_HEADER):]: v for k, v in request.headers.items()
-               if k.startswith(TRACE_HEADER) and len(k) > len(TRACE_HEADER)},
-            **trace,
-        }
-        # Record the listener that accepted this request so traces from multiple gateway ports can
-        # be combined and distinguished in the search view.
-        incoming_port = request.url.port or (request.scope.get("server") or (None, None))[1]
-        if incoming_port is not None:
-            trace["incoming_port"] = str(incoming_port)
-        source_port = request.client.port if request.client is not None else None
-        if source_port is not None:
-            trace["source_port"] = str(source_port)
-        if profile:  # which tray profile served it: one search covers every profile
-            trace["profile"] = profile
+        trace = request_tags(request, trace)
         options = {k: body[k] for k in FIELDS if body.get(k) is not None}
         try:
             _, name = parse_subscription(model)
@@ -304,5 +398,12 @@ def create_app(client: LLMClient, models: list[str] | None, key: str | None, loc
         except Exception:
             log.exception("request for %s failed", model)
             return error("Gateway request failed", 502)
+
+    # Anything else Claude Code calls on its base URL goes to Anthropic as is.
+    @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+    async def other(path: str, request: Request):
+        if anthropic_request(request) or path.startswith("api/"):
+            return await relay(request, path)
+        return error("Not found", 404)
 
     return app

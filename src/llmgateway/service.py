@@ -107,6 +107,23 @@ def tray_command(base_dir: str | Path, env_file: str = ".env", search_port: int 
     return [*cmd, "--base-dir", str(base), "--env-file", str(env.resolve()), "--search-port", str(search_port)]
 
 
+def proxy_command(base_dir: str | Path, env_file: str | Path, config: str | Path,
+                  port: int = 4000) -> list[str]:
+    """Build the local LiteLLM proxy command managed by the tray."""
+
+    base = Path(base_dir).resolve()
+    env = Path(env_file)
+    env = env if env.is_absolute() else base / env
+    cfg = Path(config)
+    cfg = cfg if cfg.is_absolute() else base / cfg
+    if getattr(sys, "frozen", False):
+        cmd = [sys.executable, "proxy"]
+    else:
+        cmd = [console_python(), "-m", "llmgateway.cli", "proxy"]
+    return [*cmd, "--host", "127.0.0.1", "--port", str(port),
+            "--config", str(cfg), "--env-file", str(env.resolve())]
+
+
 def systemd_unit(cmd: list[str], workdir: Path) -> str:
     quoted = " ".join('"%s"' % c.replace('"', r'\"') if " " in c else c for c in cmd)
     return (f"[Unit]\nDescription=llmgateway Responses API\nAfter=network-online.target\n\n"

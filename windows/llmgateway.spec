@@ -1,12 +1,22 @@
 # -*- mode: python ; coding: utf-8 -*-
+# PyInstaller build of llmgateway.exe. Run windows\build.ps1, which calls:
+#   pyinstaller --noconfirm --clean --distpath dist --workpath build windows\llmgateway.spec
+import os
+
 from PyInstaller.utils.hooks import collect_submodules
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('llmgateway.yaml', '.'), ('policy.yaml', '.')]
+ROOT = os.path.abspath(os.path.join(SPECPATH, '..'))  # the repository; SPECPATH is this folder
+
+datas = [(os.path.join(ROOT, 'llmgateway.yaml'), '.'), (os.path.join(ROOT, 'policy.yaml'), '.')]
 binaries = []
 hiddenimports = ['uvicorn.logging', 'uvicorn.loops.auto', 'uvicorn.protocols.http.auto', 'uvicorn.protocols.websockets.auto']
 hiddenimports += collect_submodules('llmgateway')
 tmp_ret = collect_all('litellm')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('tiktoken')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('tiktoken_ext')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('wandb')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
@@ -15,8 +25,8 @@ datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
 
 a = Analysis(
-    ['src/llmgateway/cli.py'],
-    pathex=['src'],
+    [os.path.join(ROOT, 'src', 'llmgateway', 'cli.py')],
+    pathex=[os.path.join(ROOT, 'src')],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,

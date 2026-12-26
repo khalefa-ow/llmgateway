@@ -265,11 +265,11 @@ agent and its server in the same shell so they share the generated key.
 | CLI | Start command | Client base URL | Request path |
 | --- | --- | --- | --- |
 | [Codex CLI](#codex-cli) | `uv run llmgateway serve` | `http://127.0.0.1:4001/v1` | `/v1/responses` |
-| [Claude Code](#claude-code) | `uv run llmgateway proxy` | `http://127.0.0.1:4000` | `/v1/messages` |
+| [Claude Code](#claude-code) | `uv run llmgateway serve` | `http://127.0.0.1:4001` | `/v1/messages` |
 
 Codex uses the native gateway's routing, tracing and optional cache. Claude Code
-uses the bundled LiteLLM proxy and bypasses those native features. The two
-servers can run together. Install their dependencies once from this checkout.
+goes through the same gateway, which passes its requests to Anthropic unchanged and
+traces them. One gateway (or tray profile) can serve both. Install their dependencies once from this checkout.
 
 ```bash
 uv sync --extra server --extra codex --extra proxy
@@ -340,6 +340,30 @@ caching stores complete outputs including tool arguments and replays identical
 requests, so leave it disabled for sensitive or side-effecting tasks.
 
 ### Claude Code
+
+Point Claude Code at the gateway, or at a tray profile's port. Nothing else changes: Claude Code
+keeps its own login (subscription or API key), and the gateway forwards each request to Anthropic
+unchanged, streaming the reply back. Every request is traced like a Codex one, with its profile,
+tokens, cost (free on a subscription, with the API price alongside) and, with content tracing on,
+the prompt and reply. It then shows up in trace search. Token counting and Claude Code's other
+calls are forwarded without being traced.
+
+```powershell
+$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:4001"   # the gateway's root URL, without /v1
+$env:ANTHROPIC_CUSTOM_HEADERS = "X-Trace-Name: my-project"   # optional trace tags
+claude
+```
+
+On Linux or macOS, use `ANTHROPIC_BASE_URL=http://127.0.0.1:4001 claude`. To make it permanent, put
+the same variables under `"env"` in `~/.claude/settings.json`. Callers on the same machine need
+no gateway key. From another machine, send the key in its own header, because `Authorization`
+carries Claude Code's Anthropic login:
+`ANTHROPIC_CUSTOM_HEADERS="x-llmgateway-key: <LLMGATEWAY_API_KEY>"`. Set
+`LLMGATEWAY_ANTHROPIC_URL` on the gateway to forward somewhere other than `https://api.anthropic.com`.
+
+#### Through the LiteLLM proxy (alternative)
+
+This bypasses the gateway's tracing.
 
 **1. Start the local proxy.** This example uses a single-user proxy without
 PostgreSQL. Its master key doubles as the client key. For a shared proxy, use
@@ -430,10 +454,11 @@ running without a login session.
 
 The build machine needs Windows, `uv`, and Python. The target machine only needs the files produced by PyInstaller.
 
-Build a self-contained folder:
+Everything for it is in [`windows/`](windows/): `build.ps1` (the build), `llmgateway.spec` (what PyInstaller
+bundles) and `install.ps1` (the installer). Build a self-contained folder from the repository root:
 
 ```powershell
-.\build-windows.ps1
+.\windows\build.ps1
 ```
 
 The result is `dist\llmgateway\llmgateway.exe`. Copy the entire `dist\llmgateway\` folder; do not copy only the executable because its bundled DLLs and libraries are required. Add the recipient's own YAML configuration, policy files, and `.env` to a separate working directory such as `C:\trace`.

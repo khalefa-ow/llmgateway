@@ -71,6 +71,9 @@ def check_litellm_version() -> None:
 
 
 def build_command(config: Path, host: str, port: int) -> list[str]:
+    if getattr(sys, "frozen", False):
+        # PyInstaller bundles the LiteLLM package, but not its console-script shim.
+        return [sys.executable, "proxy-server", "--", "--config", str(config), "--host", host, "--port", str(port)]
     exe = shutil.which("litellm") or str(Path(sys.executable).with_name("litellm"))
     return [exe, "--config", str(config), "--host", host, "--port", str(port)]
 

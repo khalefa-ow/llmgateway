@@ -303,3 +303,168 @@ def test_search_service_covers_every_profile(tmp_path):
     failing = TestClient(create_search_app(tmp_path, "k", lambda p, e: (_ for _ in ()).throw(RuntimeError("no key"))),
                          headers={"Authorization": "Bearer k"})
     assert failing.get("/v1/admin/traces").status_code == 502
+
+
+def anthropic_upstream(seen, status=200, stream=True):
+    """A fake api.anthropic.com: records each request and answers with a short streamed or JSON reply."""
+    import httpx
+
+    events = [
+        {"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "content": [],
+                                              "model": "claude-test", "usage": {"input_tokens": 10,
+                                              "cache_read_input_tokens": 2000, "cache_creation_input_tokens": 5}}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hello"}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " there"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}},
+        {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "{\"command\": "}},
+        {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "\"ls\"}"}},
+        {"type": "content_block_stop", "index": 1},
+        {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 7}},
+        {"type": "message_stop"},
+    ]
+
+    def handle(request):
+        seen.append(request)
+        if status != 200:
+            return httpx.Response(status, json={"type": "error", "error": {"type": "authentication_error"}},
+                                  headers={"x-should-retry": "false"})
+        if request.url.path.endswith("count_tokens"):
+            return httpx.Response(200, json={"input_tokens": 42})
+        if not stream:
+            return httpx.Response(200, json={"id": "msg_2", "content": [{"type": "text", "text": "Hi"}],
+                                             "usage": {"input_tokens": 3, "output_tokens": 1}})
+        sse = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)
+        return httpx.Response(200, content=sse.encode(), headers={"content-type": "text/event-stream",
+                                                                  "request-id": "req_9"})
+
+    return httpx.Client(transport=httpx.MockTransport(handle))
+
+
+def claude_gateway(tmp_path, upstream, key="test"):
+    priced = Offer("direct", "anthropic", "claude-test", "anthropic/claude-test", "claude-test", 3e-6, 15e-6,
+                   "ANTHROPIC_API_KEY", cache_read_cost_per_token=3e-7)
+    selector = SimpleNamespace(rank=lambda model, **kw: [RankedOffer(priced, 0)])
+    tracer = Tracer(project_files={"local": tmp_path / "l.json"})
+    client = LLMClient(selector=selector, tracer=tracer)
+    return create_app(client, None, key, profile="work", upstream_http=upstream), tracer.records
+
+
+def test_claude_code_messages_pass_through_and_trace(tmp_path):
+    seen = []
+    app, records = claude_gateway(tmp_path, anthropic_upstream(seen))
+    body = {"model": "claude-test", "stream": True, "system": "be brief",
+            "messages": [{"role": "user", "content": "hi"}]}
+    headers = {"x-llmgateway-key": "test", "authorization": "Bearer sk-ant-oat-secret",
+               "anthropic-version": "2023-06-01", "anthropic-beta": "oauth-2025-04-20",
+               "user-agent": "claude-cli/2.1.0 (external, cli)", "x-trace-session": "abc"}
+    with TestClient(app) as http:
+        reply = http.post("/v1/messages?beta=true", json=body, headers=headers)
+    assert reply.status_code == 200 and reply.headers["content-type"].startswith("text/event-stream")
+    assert '"text": " there"' in reply.text and "message_stop" in reply.text  # the stream, unchanged
+    sent = seen[0]
+    assert str(sent.url) == "https://api.anthropic.com/v1/messages?beta=true"
+    assert sent.headers["authorization"] == "Bearer sk-ant-oat-secret"  # the caller's own login
+    assert sent.headers["anthropic-beta"] == "oauth-2025-04-20"
+    assert "x-llmgateway-key" not in sent.headers and "x-trace-session" not in sent.headers
+    assert json.loads(sent.content) == body
+    (record,) = records
+    assert record.status == "succeeded" and record.provider == "anthropic"
+    assert (record.input_tokens, record.output_tokens, record.cached_tokens) == (2015, 7, 2000)
+    assert record.priced_cost == 0.0 and record.api_cost > 0  # subscription: free, API price shown
+    assert record.tags["profile"] == "work" and record.tags["name"] == "claude-code"
+    assert record.tags["session"] == "abc" and record.tags["api"] == "messages"
+    assert record.provider_request_id == "msg_1"
+
+
+def test_claude_code_messages_errors_and_relays(tmp_path):
+    seen = []
+    app, records = claude_gateway(tmp_path, anthropic_upstream(seen, status=401))
+    headers = {"x-llmgateway-key": "test", "x-api-key": "sk-ant-api", "anthropic-version": "2023-06-01"}
+    body = {"model": "claude-test", "messages": [{"role": "user", "content": "hi"}]}
+    with TestClient(app) as http:
+        assert http.post("/v1/messages", json=body, headers={"anthropic-version": "1"}).status_code == 401
+        reply = http.post("/v1/messages", json=body, headers=headers)
+        assert reply.status_code == 401 and reply.headers["x-should-retry"] == "false"  # Claude Code re-logs in
+        assert reply.json()["error"]["type"] == "authentication_error"
+        assert records[-1].status == "failed"
+        assert http.post("/v1/messages", json={"messages": []}, headers=headers).status_code == 400
+
+    seen = []
+    app, records = claude_gateway(tmp_path, anthropic_upstream(seen, stream=False))
+    with TestClient(app) as http:
+        reply = http.post("/v1/messages", json=body, headers=headers)
+        assert reply.json()["content"][0]["text"] == "Hi"
+        assert records[-1].priced_cost > 0  # x-api-key: API billing
+        assert http.post("/v1/messages/count_tokens", json=body, headers=headers).json() == {"input_tokens": 42}
+        assert http.get("/v1/models", headers={"x-llmgateway-key": "test"}).json()["data"] == []  # gateway's own
+        http.get("/v1/models", headers=headers)
+        assert seen[-1].url.path == "/v1/models"
+        assert http.get("/nothing", headers={"x-llmgateway-key": "test"}).status_code == 404
+    assert len(records) == 1  # relays are not traced
+
+
+def test_anthropic_reply_renders_in_trace_view():
+    from llmgateway.traceview import content_html
+
+    page = content_html({
+        "input": [{"role": "system", "content": "be brief"},
+                  {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "a.txt"}]}],
+        "output": json.dumps({"content": [{"type": "text", "text": "Hello"},
+                                          {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]}),
+    })
+    assert "[tool output]" in page and "a.txt" in page
+    assert "Hello" in page and "[tool call] Bash" in page
+
+
+def test_local_traces_keep_each_request_apart(tmp_path):
+    """One gateway process makes many requests; each is its own entry, with its own prompt and reply."""
+    from llmgateway.tracing import SQLiteTraceSink
+    from llmgateway.traceview import LocalTraceReader
+
+    db = tmp_path / "traces.sqlite"
+    priced = Offer("direct", "anthropic", "claude-test", "anthropic/claude-test", "claude-test", 3e-6, 15e-6,
+                   "ANTHROPIC_API_KEY")
+    client = LLMClient(selector=SimpleNamespace(rank=lambda model, **kw: [RankedOffer(priced, 0)]),
+                       tracer=Tracer(SQLiteTraceSink(db)))
+    app = create_app(client, None, "test", upstream_http=anthropic_upstream([], stream=False))
+    headers = {"x-llmgateway-key": "test", "authorization": "Bearer sk-ant-oat", "anthropic-version": "1"}
+    claude_code = [{"role": "system", "content": "be brief"},
+                   {"role": "user", "content": [{"type": "text", "text": "<system-reminder>skills</system-reminder>"},
+                                                {"type": "text", "text": "hi2"}]},
+                   {"role": "system", "content": [{"type": "tool_addition", "tool": {"type": "custom",
+                                                                                     "definition": {"name": "Bash"}}}]}]
+    with TestClient(app) as http:
+        for messages in ([{"role": "user", "content": "quota"}], claude_code[1:]):
+            http.post("/v1/messages", headers=headers,
+                      json={"model": "claude-test", "system": "be brief", "messages": messages})
+    reader = LocalTraceReader(db)
+    rows = reader.rows()
+    assert len(rows) == 2 and all(len(r["attempts"]) == 1 for r in rows)
+    newest, oldest = rows
+    assert oldest["input"][-1]["content"] == "quota"
+    page = reader.content(newest["id"])
+    assert "[tool available] Bash" in page and '"type": "tool_addition"' not in page.split("raw JSON")[0]
+    added = page.split('<details class="request">')[0]
+    assert "hi2" in added and "be brief" not in added  # the typed message, not the system prompt
+
+    from llmgateway.traceview import _last_user_text
+    assert _last_user_text(claude_code) == "hi2"
+
+
+def test_local_traces_read_files_written_before_request_ids(tmp_path):
+    import sqlite3
+
+    from llmgateway.traceview import LocalTraceReader
+
+    db = tmp_path / "old.sqlite"
+    with sqlite3.connect(db) as c:
+        c.execute("CREATE TABLE traces (id TEXT PRIMARY KEY, run_id TEXT, timestamp TEXT, requested_model TEXT,"
+                  " status TEXT, cache_hit INTEGER, cached_tokens_estimated INTEGER, tags TEXT, input TEXT, output TEXT)")
+        for i, text in enumerate(["first", "second"]):
+            c.execute("INSERT INTO traces VALUES (?, 'same-run', ?, 'm', 'succeeded', 0, 0, '{}', ?, 'ok')",
+                      (f"a{i}", f"2026-12-2{i}", json.dumps([{"role": "user", "content": text}])))
+    reader = LocalTraceReader(db)
+    assert [r["input"][0]["content"] for r in reader.rows()] == ["second", "first"]
+    assert "first" in reader.content("a0") and "second" not in reader.content("a0")

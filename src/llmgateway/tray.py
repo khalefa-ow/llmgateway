@@ -79,9 +79,10 @@ class Gateway:
     """One ``serve`` child process plus the state the tray shows."""
 
     def __init__(self, cmd: list[str], workdir: Path, url: str, log_path: Path,
-                 env: dict[str, str] | None = None):
+                 env: dict[str, str] | None = None, *, parent_pid: bool = True):
         self.cmd, self.workdir, self.url, self.log_path = cmd, workdir, url, log_path
         self.env = dict(env or {})
+        self.parent_pid = parent_pid
         self.proc: subprocess.Popen | None = None
         self.wanted = False  # the user wants it running; a dead process is then a crash
         self.failures = 0
@@ -107,7 +108,8 @@ class Gateway:
         log.flush()
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0  # type: ignore[attr-defined]
         env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8", **self.env}
-        self.proc = subprocess.Popen([*self.cmd, "--parent-pid", str(os.getpid())], cwd=self.workdir,
+        command = [*self.cmd, "--parent-pid", str(os.getpid())] if self.parent_pid else self.cmd
+        self.proc = subprocess.Popen(command, cwd=self.workdir,
                                      stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                      creationflags=flags, env=env)
         log.close()  # the child holds its own handle
@@ -484,6 +486,27 @@ def search_gateway(base: Path, env_file: Path, port: int) -> Gateway | None:
     return Gateway(cmd, folder, f"http://127.0.0.1:{port}", folder / "search.log")
 
 
+def subscription_proxy(base: Path, env_file: Path, profiles: Profiles) -> Gateway | None:
+    """Create the local proxy when a profile enables Claude subscriptions."""
+
+    from llmgateway.config import load_config
+
+    for profile in profiles.all():
+        try:
+            enabled = bool((load_config(profile.path).get("subscription") or {}).get("enabled"))
+        except Exception:  # a profile error is reported by the profile itself
+            enabled = False
+        if enabled:
+            from llmgateway.service import proxy_command
+
+            folder = base / ".llmgateway" / "proxy"
+            config = base / ".llmgateway" / "litellm_proxy.yaml"
+            cmd = proxy_command(base, env_file, config)
+            return Gateway(cmd, folder, "http://127.0.0.1:4000", folder / "proxy.log",
+                           parent_pid=False)
+    return None
+
+
 def run_tray(base: Path, env_file: Path, search_port: int = 3999) -> int:
     """Run one tray icon that controls every ``llmgateway*.yaml`` profile in ``base`` and their trace search."""
 
@@ -494,6 +517,13 @@ def run_tray(base: Path, env_file: Path, search_port: int = 3999) -> int:
 
     profiles = Profiles(base.resolve(), env_file.resolve())
     search = search_gateway(profiles.base, profiles.env_file, search_port)
+    # A single-user proxy has no virtual-key database, so its master key must match
+    # the gateway key exactly. Keep all aliases synchronized for tray children.
+    gateway_key = os.environ.get("LLMGATEWAY_API_KEY", "")
+    if gateway_key:
+        os.environ["LITELLM_PROXY_API_KEY"] = gateway_key
+        os.environ["LITELLM_MASTER_KEY"] = gateway_key
+    proxy = subscription_proxy(profiles.base, profiles.env_file, profiles)
     images = {state: make_image(color) for state, color in COLORS.items()}
     done = threading.Event()
     shown = {"signature": None}
@@ -509,6 +539,8 @@ def run_tray(base: Path, env_file: Path, search_port: int = 3999) -> int:
     def refresh(icon) -> None:
         profiles.discover()
         profiles.watch()
+        if proxy is not None:
+            proxy.watch()
         if search is not None:
             search.watch()
             search_state["value"] = search.state()
@@ -653,6 +685,8 @@ def run_tray(base: Path, env_file: Path, search_port: int = 3999) -> int:
         profiles.stop_all()  # not remembered: the same profiles come back at the next start
         if search is not None:
             search.stop()
+        if proxy is not None:
+            proxy.stop()
         icon.stop()
 
     icon = pystray.Icon("llmgateway", images["stopped"], "llmgateway", build_menu())
@@ -661,6 +695,8 @@ def run_tray(base: Path, env_file: Path, search_port: int = 3999) -> int:
         icon.visible = True
         if search is not None:
             search.start()
+        if proxy is not None:
+            proxy.start()
         problems = profiles.autostart()
         if problems:
             notify(icon, "\n".join(problems), "Some profiles did not start")
@@ -674,4 +710,6 @@ def run_tray(base: Path, env_file: Path, search_port: int = 3999) -> int:
         profiles.stop_all()
         if search is not None:
             search.stop()
+        if proxy is not None:
+            proxy.stop()
     return 0

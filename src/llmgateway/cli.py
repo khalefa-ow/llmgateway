@@ -129,6 +129,8 @@ def main(argv: list[str] | None = None) -> int:
     proxy.add_argument("--config", default=".llmgateway/litellm_proxy.yaml", help="where to write the proxy config")
     proxy.add_argument("--write-config-only", action="store_true", help="write the config and exit")
     proxy.add_argument("--env-file", default=".env", help="loaded if present; never overrides the environment")
+    proxy_server = sub.add_parser("proxy-server", help=argparse.SUPPRESS)
+    proxy_server.add_argument("litellm_args", nargs=argparse.REMAINDER)
     serve = sub.add_parser("serve", help="serve the Responses API on localhost")
     serve.add_argument("--model", action="append", help="optionally restrict requested model IDs (repeatable)")
     serve.add_argument("--host", help="0.0.0.0 to reach it from Windows/other machines")
@@ -282,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
                     pid_file.unlink()
             except OSError:
                 pass
-    load_env_file(args.env_file)
+    load_env_file(getattr(args, "env_file", ".env"))
 
     if args.command in {"project", "traces"}:
         from llmgateway.config import load_config, project_files
@@ -427,6 +429,16 @@ def main(argv: list[str] | None = None) -> int:
         except RuntimeError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+
+    if args.command == "proxy-server":
+        # Entry point used by the frozen executable because PyInstaller does not ship
+        # the standalone `litellm` console-script wrapper.
+        from litellm.proxy.proxy_cli import run_server
+
+        forwarded = args.litellm_args
+        if forwarded[:1] == ["--"]:
+            forwarded = forwarded[1:]
+        return int(run_server.main(args=forwarded, standalone_mode=False) or 0)
 
     policy = SelectionPolicy(
         providers=None if args.providers == "all" else tuple(p.strip() for p in args.providers.split(",")),

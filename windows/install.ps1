@@ -14,9 +14,10 @@ function Read-Remembered([string]$name) {
 }
 
 if (-not $SourceDir) {
+    # Next to the build (dist\install-windows.ps1), or windows\install.ps1 in the repository.
     $SourceDir = Join-Path $PSScriptRoot "llmgateway"
     if (-not (Test-Path -LiteralPath $SourceDir)) {
-        $SourceDir = Join-Path $PSScriptRoot "dist\llmgateway"
+        $SourceDir = Join-Path (Split-Path -Parent $PSScriptRoot) "dist\llmgateway"
     }
 }
 if (-not $InstallDir) {
@@ -33,7 +34,7 @@ $install = [IO.Path]::GetFullPath($InstallDir)
 $config = [IO.Path]::GetFullPath($ConfigDir)
 $executable = Join-Path $source "llmgateway.exe"
 if (-not (Test-Path -LiteralPath $executable)) {
-    throw "Gateway executable not found: $executable. Run build-windows.ps1 first."
+    throw "Gateway executable not found: $executable. Run windows\build.ps1 first."
 }
 
 New-Item -ItemType Directory -Force -Path $install | Out-Null

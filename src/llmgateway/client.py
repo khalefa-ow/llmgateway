@@ -358,6 +358,7 @@ class LLMClient:
             litellm_model=offer.litellm_model,
             attempt=attempt,
             _request=_span,
+            request_id=getattr(_span, "id", None),
             quoted_input_cost_per_token=offer.input_cost_per_token,
             quoted_output_cost_per_token=offer.output_cost_per_token,
             **fields,
@@ -427,6 +428,8 @@ class LLMClient:
         **params: Any,
     ) -> CompletionResult:
 
+        # A request may bring its own transport (the Anthropic pass-through sends the caller's credentials).
+        transport = params.pop("_transport", None) or self.transport
         candidates = list(offers) if offers else [r.offer for r in self.quote(model, **(policy or {}))]
         prompt_sha256 = stable_hash(list(messages))
         tags = dict(tags or {})
@@ -466,7 +469,7 @@ class LLMClient:
                 options = dict(params)
                 if _on_event:
                     options["_on_event"] = publish
-                result = self.transport(offer, messages, options)
+                result = transport(offer, messages, options)
             except Exception as exc:  # noqa: BLE001 - try the next-cheapest route
                 self._trace(
                     model, offer, attempt, _span=_span, status="failed", cache_hit=False,
