@@ -33,6 +33,43 @@ def load_env_file(path: str | Path) -> int:
     return loaded
 
 
+def exit_with_parent(pid: int) -> None:
+    """End this process when ``pid`` exits, so the tray's `serve` child never outlives the tray."""
+
+    import threading
+    import time
+
+    def wait() -> None:
+        if os.name == "nt":
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE; 0 means it is already gone
+            if handle:
+                kernel32.WaitForSingleObject(handle, 0xFFFFFFFF)
+            # Take our own children (wandb-core and its monitor) down too; /T includes this process.
+            import subprocess
+
+            subprocess.run(["taskkill", "/PID", str(os.getpid()), "/T", "/F"], capture_output=True,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+        else:
+            while os.getppid() == pid:
+                time.sleep(2)
+        os._exit(0)
+
+    threading.Thread(target=wait, daemon=True, name="exit-with-parent").start()
+
+
+def server_options(config_path: str | None, host: str | None, port: int | None) -> tuple[str, int]:
+    """Resolve server defaults from config; explicit command-line values win."""
+
+    from llmgateway.config import load_config
+
+    config = load_config(config_path) if config_path and Path(config_path).is_file() else {}
+    server = config.get("server") or {}
+    return host or server.get("host") or "127.0.0.1", port or server.get("port") or 4001
+
+
 def _utf8_stdio() -> None:
     """Windows pipes/redirects default to the ANSI code page (cp1252), which can't encode prompts or "…"."""
 
@@ -92,18 +129,39 @@ def main(argv: list[str] | None = None) -> int:
     proxy.add_argument("--config", default=".llmgateway/litellm_proxy.yaml", help="where to write the proxy config")
     proxy.add_argument("--write-config-only", action="store_true", help="write the config and exit")
     proxy.add_argument("--env-file", default=".env", help="loaded if present; never overrides the environment")
+    proxy_server = sub.add_parser("proxy-server", help=argparse.SUPPRESS)
+    proxy_server.add_argument("litellm_args", nargs=argparse.REMAINDER)
     serve = sub.add_parser("serve", help="serve the Responses API on localhost")
     serve.add_argument("--model", action="append", help="optionally restrict requested model IDs (repeatable)")
-    serve.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to reach it from Windows/other machines")
-    serve.add_argument("--port", type=int, default=4001)
+    serve.add_argument("--host", help="0.0.0.0 to reach it from Windows/other machines")
+    serve.add_argument("--port", type=int)
     serve.add_argument("--config")
     serve.add_argument("--env-file", default=".env")
-    service = sub.add_parser("service", help="run `serve` in the background: systemd (Linux) or Task Scheduler (Windows)")
-    service.add_argument("action", choices=["install", "uninstall", "start", "stop", "status", "print"])
-    service.add_argument("--port", type=int, default=4001)
-    service.add_argument("--host", default="127.0.0.1")
-    service.add_argument("--config", default="llmgateway.yaml")
+    serve.add_argument("--policy-file", help="routing policy override")
+    serve.add_argument("--parent-pid", type=int, help=argparse.SUPPRESS)  # exit when this process (the tray) dies
+    tray = sub.add_parser("tray", help="one tray icon that runs and controls every llmgateway*.yaml profile "
+                                       "in --base-dir (each with its own log, traces, cache and trace project)")
+    tray.add_argument("--base-dir", help="folder that holds the llmgateway*.yaml profiles and .env; remembered on Windows")
+    tray.add_argument("--env-file", default=".env", help="relative to --base-dir; provider keys for every profile")
+    tray.add_argument("--search-port", type=int, default=3999,
+                      help="port of the trace search for all profiles (`llmgateway search`); 0 turns it off")
+    search = sub.add_parser("search", help="trace search page for every profile in --base-dir (no gateway needed)")
+    search.add_argument("--base-dir", default=".", help="folder that holds the llmgateway*.yaml profiles")
+    search.add_argument("--host", default="127.0.0.1")
+    search.add_argument("--port", type=int, default=3999)
+    search.add_argument("--env-file", default=".env", help="relative to --base-dir; WANDB_API_KEY")
+    search.add_argument("--parent-pid", type=int, help=argparse.SUPPRESS)
+    service = sub.add_parser("service", help="run every llmgateway*.yaml profile in --base-dir in the background, "
+                                             "plus trace search: on Windows one tray icon started at logon (no admin "
+                                             "needed), on Linux one systemd user unit per profile")
+    service.add_argument("action", choices=["install", "uninstall", "start", "stop", "restart", "status", "print"])
+    service.add_argument("--port", type=int, help=argparse.SUPPRESS)  # older single-gateway service; ignored
+    service.add_argument("--host", help=argparse.SUPPRESS)
+    service.add_argument("--config", help=argparse.SUPPRESS)
+    service.add_argument("--base-dir", help="the folder holding llmgateway*.yaml and .env; remembered on Windows")
     service.add_argument("--env-file", default=".env", help="holds LLMGATEWAY_API_KEY and provider keys")
+    service.add_argument("--search-port", type=int, default=3999,
+                         help="port of the trace search for all profiles; 0 turns it off")
     trace_last = sub.add_parser("trace-last", help="show the most recent traced run")
     trace_last.add_argument("--config", default="llmgateway.example.yaml")
     trace_last.add_argument("--json", action="store_true")
@@ -130,6 +188,7 @@ def main(argv: list[str] | None = None) -> int:
     traces.add_argument("--limit", type=int, default=20)
     traces.add_argument("--search", "-q", help="only requests whose prompt/response/model contains these words")
     traces.add_argument("--model", help="only requests whose model name contains this")
+    traces.add_argument("--profile", help="only requests served by this tray profile, e.g. llmgateway2")
     traces.add_argument("--status", help="only this status, e.g. succeeded or failed")
     traces.add_argument("--since", help="only newer than 30m / 2h / 7d, or an ISO date")
     traces.add_argument("--min-cost", type=float, help="only requests costing at least this many dollars")
@@ -141,16 +200,94 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "service":
         from llmgateway import service as svc
 
-        cmd = svc.serve_command(args.port, args.host, args.config, args.env_file)
-        if args.action == "print":
-            print(svc.windows_task_xml(cmd, Path.cwd()) if os.name == "nt" else svc.systemd_unit(cmd, Path.cwd()))
-            return 0
-        if args.action == "install" and not (os.getenv("LLMGATEWAY_API_KEY") or Path(args.env_file).is_file()):
-            print(f"error: put LLMGATEWAY_API_KEY in {args.env_file} first (the service reads it from there)",
-                  file=sys.stderr)
+        base_dir = Path(args.base_dir or svc.remembered_config_dir() or ".").resolve()
+        env_path = Path(args.env_file)
+        env_path = env_path if env_path.is_absolute() else base_dir / env_path
+        if os.name == "nt":  # one tray for the folder: every profile in it
+            from llmgateway.tray import profile_files
+
+            cmd = svc.tray_command(base_dir, args.env_file, args.search_port)
+            if args.action == "print":
+                print(svc.windows_command_line(cmd))
+                return 0
+            if args.action == "install":
+                found = profile_files(base_dir)
+                if not found:
+                    print(f"error: no llmgateway*.yaml in {base_dir} (use --base-dir to point at the folder "
+                          f"that holds your configs)", file=sys.stderr)
+                    return 2
+                try:
+                    import PIL  # noqa: F401
+                    import pystray  # noqa: F401
+                except ImportError as exc:
+                    print(f"error: install llmgateway[tray] for the tray icon ({exc})", file=sys.stderr)
+                    return 2
+                print("profiles: " + ", ".join(p.name for p in found))
+            if args.action == "restart":
+                return svc.manage("stop", cmd, base_dir) or svc.manage("start", cmd, base_dir)
+            return svc.manage(args.action, cmd, base_dir)
+        if args.port or args.host or args.config:
+            print("note: --port, --host and --config are ignored; each llmgateway*.yaml in --base-dir is a "
+                  "profile with its own server: {host, port}", file=sys.stderr)
+        if args.action in {"install", "print"}:
+            try:
+                units = svc.linux_units(base_dir, env_path, args.search_port)
+            except ValueError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 2
+            if not units:
+                print(f"error: no llmgateway*.yaml in {base_dir} (use --base-dir to point at the folder "
+                      f"that holds your configs)", file=sys.stderr)
+                return 2
+            if args.action == "print":
+                for name, (text, _) in units.items():
+                    print(f"# {svc.unit_dir() / name}\n{text}")
+                return 0
+            if not env_path.is_file():
+                print(f"note: {env_path} does not exist yet; put provider keys (and LLMGATEWAY_API_KEY for "
+                      f"other machines) there, then run: llmgateway service restart", file=sys.stderr)
+        return svc.manage_linux(args.action, units if args.action == "install" else {})
+    if args.command == "search":
+        base = Path(args.base_dir).resolve()
+        env_path = Path(args.env_file)
+        load_env_file(env_path if env_path.is_absolute() else base / env_path)
+        key = os.getenv("LLMGATEWAY_API_KEY")
+        if not key and args.host not in {"127.0.0.1", "localhost", "::1"}:
+            parser.error(f"set LLMGATEWAY_API_KEY: --host {args.host} accepts other machines")
+        try:
+            import uvicorn
+            from llmgateway.search import create_search_app
+        except ImportError as exc:
+            parser.error(f"install llmgateway[server] ({exc})")
+        if args.parent_pid:
+            exit_with_parent(args.parent_pid)
+        shown = "localhost" if args.host in {"0.0.0.0", "::"} else args.host
+        print(f"trace search for {base}: http://{shown}:{args.port}/traces", file=sys.stderr)
+        uvicorn.run(create_search_app(base, key), host=args.host, port=args.port)
+        return 0
+    if args.command == "tray":
+        from llmgateway import service as svc
+        from llmgateway.tray import run_tray
+
+        workdir = Path(args.base_dir or svc.remembered_config_dir() or ".").resolve()
+        env_path = Path(args.env_file)
+        env_path = env_path if env_path.is_absolute() else workdir / env_path
+        load_env_file(env_path)  # every profile's `serve` inherits these (and also reads --env-file itself)
+        pid_file = svc.pid_path(workdir)
+        pid_file.parent.mkdir(parents=True, exist_ok=True)
+        pid_file.write_text(str(os.getpid()))
+        try:
+            return run_tray(workdir, env_path, args.search_port)
+        except RuntimeError as exc:
+            print(f"error: {exc}", file=sys.stderr)
             return 2
-        return svc.manage(args.action, cmd, Path.cwd())
-    load_env_file(args.env_file)
+        finally:
+            try:
+                if pid_file.read_text().strip() == str(os.getpid()):
+                    pid_file.unlink()
+            except OSError:
+                pass
+    load_env_file(getattr(args, "env_file", ".env"))
 
     if args.command in {"project", "traces"}:
         from llmgateway.config import load_config, project_files
@@ -202,7 +339,7 @@ def main(argv: list[str] | None = None) -> int:
             from urllib.parse import urlencode
 
             query = {"format": "html", "limit": args.limit, "scan": args.scan, "q": args.search,
-                     "model": args.model, "status": args.status, "since": args.since, "min_cost": args.min_cost}
+                     "model": args.model, "profile": args.profile, "status": args.status, "since": args.since, "min_cost": args.min_cost}
             try:
                 page = gateway_request(base, "/v1/admin/traces?" + urlencode(
                     {k: v for k, v in query.items() if v is not None}), raw=True)
@@ -219,7 +356,7 @@ def main(argv: list[str] | None = None) -> int:
         from llmgateway.traceview import matcher
 
         try:
-            keep = matcher(args.search, args.model, args.status, args.since, args.min_cost)
+            keep = matcher(args.search, args.model, args.status, args.since, args.min_cost, profile=args.profile)
         except ValueError as exc:
             print(f"error: bad --since: {exc}", file=sys.stderr)
             return 2
@@ -267,19 +404,24 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "serve":
         from llmgateway.config import build_client
 
+        args.host, args.port = server_options(args.config, args.host, args.port)
         key = os.getenv("LLMGATEWAY_API_KEY")
-        if not key:
-            parser.error("set LLMGATEWAY_API_KEY")
+        if not key and args.host not in {"127.0.0.1", "localhost", "::1"}:
+            parser.error(f"set LLMGATEWAY_API_KEY: --host {args.host} accepts other machines "
+                         "(callers on this machine need no key)")
         try:
             import uvicorn
             from llmgateway.responses import create_app
         except ImportError as exc:
             parser.error(f"install llmgateway[server] ({exc})")
-        client = build_client(args.config or {}, env_file=None)
+        if args.parent_pid:
+            exit_with_parent(args.parent_pid)
+        client = build_client(args.config or {}, env_file=None, policy_file=args.policy_file)
         shown = "localhost" if args.host in {"0.0.0.0", "::"} else args.host
         print(f"gateway:      http://{shown}:{args.port}/v1\ntrace search: http://{shown}:{args.port}/traces",
               file=sys.stderr)
-        uvicorn.run(create_app(client, args.model, key), host=args.host, port=args.port)
+        profile = os.getenv("LLMGATEWAY_PROFILE") or None  # set by the tray: tags every request
+        uvicorn.run(create_app(client, args.model, key, profile=profile), host=args.host, port=args.port)
         return 0
 
     if args.command == "proxy":
@@ -290,6 +432,16 @@ def main(argv: list[str] | None = None) -> int:
         except RuntimeError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+
+    if args.command == "proxy-server":
+        # Entry point used by the frozen executable because PyInstaller does not ship
+        # the standalone `litellm` console-script wrapper.
+        from litellm.proxy.proxy_cli import run_server
+
+        forwarded = args.litellm_args
+        if forwarded[:1] == ["--"]:
+            forwarded = forwarded[1:]
+        return int(run_server.main(args=forwarded, standalone_mode=False) or 0)
 
     policy = SelectionPolicy(
         providers=None if args.providers == "all" else tuple(p.strip() for p in args.providers.split(",")),
