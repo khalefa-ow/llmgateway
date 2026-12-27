@@ -5,7 +5,7 @@
 Key facts:
 
 - Python >= 3.11, managed with `uv`. Tests: `uv run --extra dev pytest` (offline, no keys).
-- Credentials come only from environment variables or `.env`; YAML configs that contain credentials are refused.
+- Credentials come only from environment variables or `.env` (see [Keys](#keys-the-env-file)); YAML configs that contain credentials are refused.
 - Model names: `claude-sonnet-4.5`, `anthropic/claude-sonnet-4.5` and dated ids share a canonical key. `model@fp8` pins a quantization. `sub/openai/<model>` and `sub/anthropic/<model>` pin a subscription.
 - `policy.providers` decides which routes a profile may use (`sub/openai`, `sub/anthropic`, `sub`, `openrouter`, `openai`, `anthropic`, `deepseek`, ...). Subscription entries are tried first at $0, and paid providers are fallbacks. Claude Code requests are refused (403) unless the profile allows that kind of login.
 - Callers on 127.0.0.1 need no key. Remote callers send `Authorization: Bearer $LLMGATEWAY_API_KEY`, or `x-llmgateway-key` for Claude Code.
@@ -18,8 +18,8 @@ All services listen on `127.0.0.1` (this machine only) unless told otherwise.
 | Service | Default address | Set with |
 | --- | --- | --- |
 | Gateway (`serve`) | `http://127.0.0.1:4001` | `--host`, `--port`, or `server: {host, port}` in the profile YAML |
-| Tray profiles | each profile's own port, e.g. `llmgateway1.yaml` on 4001, `llmgateway2.yaml` on 4002 | `server.port` in each `llmgateway*.yaml`; two profiles cannot share a port |
-| Trace search (`search`, started by the tray) | `http://127.0.0.1:3999` | `--port` on `search`, `--search-port` on `tray` / `service` |
+| Profiles (Windows tray, Linux systemd services) | each profile's own port, e.g. `llmgateway1.yaml` on 4001, `llmgateway2.yaml` on 4002 | `server.port` in each `llmgateway*.yaml`; two profiles cannot share a port |
+| Trace search (`search`, started by the tray or `llmgateway-search.service`) | `http://127.0.0.1:3999` | `--port` on `search`, `--search-port` on `tray` / `service` |
 | LiteLLM proxy (`proxy`, Claude subscription) | `http://127.0.0.1:4000` | `--host`, `--port`, or `LITELLM_PROXY_URL` for clients |
 
 Client base URLs:
@@ -30,6 +30,27 @@ Client base URLs:
 - CLI shortcuts: `--port 4002` means `--url http://127.0.0.1:4002` for `traces` and `project`.
 
 `--host 0.0.0.0` accepts other machines (and reaches a WSL gateway from Windows). The gateway then refuses to start without `LLMGATEWAY_API_KEY`, and remote callers must send that key.
+
+## Keys: the `.env` file
+
+Every profile in a folder shares that folder's `.env` (`--env-file`, default `.env` next to the profiles). YAML configs never hold credentials.
+
+- One `NAME=value` per line; `#` starts a comment; quotes around the value are stripped. Each entry must be on its own line: a missing line break glues the next entry onto the previous value and corrupts it.
+- Variables already set in the environment win over the file, and within the file the **first** line for a name wins; later repeats are ignored. Keep each name once.
+- A UTF-8 byte-order mark (Notepad, Windows PowerShell) is ignored.
+- After editing it, restart the profiles (tray **Restart**, or `llmgateway service restart`).
+
+| Name | Used for |
+| --- | --- |
+| `LLMGATEWAY_API_KEY` | The gateway key that callers from other machines send. A profile with a non-local `host` refuses to start without it. The tray also gives it to the LiteLLM proxy as `LITELLM_PROXY_API_KEY` and `LITELLM_MASTER_KEY`. |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, ... | Paid provider routes (and audio models); with `require_credentials`, routes without a key are skipped. |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Claude subscription calls through the LiteLLM proxy (`sub/anthropic/...`); from `claude setup-token`. |
+| `LITELLM_PROXY_API_KEY`, `LITELLM_MASTER_KEY`, `LITELLM_PROXY_URL` | The bundled LiteLLM proxy (port 4000). Under the tray both keys are set to `LLMGATEWAY_API_KEY`. |
+| `WANDB_API_KEY` | W&B and Weave traces, and Weave trace search. Not needed for local traces. |
+| `LLMGATEWAY_ANTHROPIC_URL` | Where `/v1/messages` forwards (default `https://api.anthropic.com`). |
+| `LLMGATEWAY_WHISPER_DEVICE`, `LLMGATEWAY_WHISPER_COMPUTE`, `LLMGATEWAY_WHISPER_DIR` | Local Whisper device, precision and download folder. |
+
+The ChatGPT/Codex subscription (`sub/openai/...`) needs no key here: LiteLLM keeps that login in `~/.config/litellm/chatgpt/auth.json`.
 
 ## Use it from an application
 
@@ -124,6 +145,7 @@ print(result.content, result.offer.label, result.priced_cost)
 
 ## Docs
 
+- [Skill for other codebases](skills/llmgateway/SKILL.md): what a coding agent needs to call llmgateway from another project. Install it with `/plugin install llmgateway --marketplace khalefa-ow/llmgateway` (manifests in `.claude-plugin/`), or copy `skills/llmgateway/` into a project's `.claude/skills/`.
 - [README](README.md): install, price quotes, Python API, YAML config, routing policy, tracing, trace search, subscriptions, Codex CLI and Claude Code setup
 - [Example config](llmgateway.example.yaml): every config section with comments
 - [Routing policy](policy.yaml): the default provider and quantization policy

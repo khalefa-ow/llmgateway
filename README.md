@@ -6,6 +6,22 @@ an opt-in **response cache**. Depends on `litellm` (live calls) and `pyyaml`.
 
 For coding agents, see [Codex CLI](#codex-cli) and [Claude Code](#claude-code).
 
+## Use it from another codebase (skill for coding agents)
+
+[`skills/llmgateway/SKILL.md`](skills/llmgateway/SKILL.md) teaches a coding agent working in *another*
+project how to use llmgateway: the HTTP gateway (Responses API, Claude Messages, audio and local Whisper),
+the Python library, model names, profiles and `policy.providers`, `.env` keys, trace tags, and what common
+errors mean. This repository is also a Claude Code plugin, so a project can install the skill in one step:
+
+```text
+/plugin install llmgateway --marketplace khalefa-ow/llmgateway
+```
+
+On older Claude Code versions use `/plugin marketplace add khalefa-ow/llmgateway`, then
+`/plugin install llmgateway@llmgateway`; `/plugin marketplace update llmgateway` fetches changes. Without
+the plugin system, copy the `skills/llmgateway/` folder into the project's `.claude/skills/` (or another
+agent's skills folder).
+
 ## Install (from another project)
 
 ```bash

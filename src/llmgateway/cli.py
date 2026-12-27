@@ -21,7 +21,9 @@ def load_env_file(path: str | Path) -> int:
     if not file.is_file():
         return 0
     loaded = 0
-    for line in file.read_text(encoding="utf-8").splitlines():
+    # utf-8-sig: Notepad and Windows PowerShell save a byte-order mark, which would otherwise
+    # become part of the first key ("\ufeffLLMGATEWAY_API_KEY") and leave that key unset.
+    for line in file.read_text(encoding="utf-8-sig").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue

@@ -950,3 +950,15 @@ def test_linux_service_units_match_the_tray(tmp_path):
     (tmp_path / "llmgateway3.yaml").write_text("server: {port: 4001}\n", encoding="utf-8")
     with pytest.raises(ValueError, match="both use port 4001"):
         service.linux_units(tmp_path)
+
+def test_env_file_with_byte_order_mark_loads_its_first_key(tmp_path, monkeypatch):
+    from llmgateway.cli import load_env_file
+
+    env = tmp_path / ".env"
+    env.write_bytes(b"\xef\xbb\xbfFIRST_TEST_KEY=one\r\nSECOND_TEST_KEY='two'\r\n")  # as Notepad saves it
+    monkeypatch.delenv("FIRST_TEST_KEY", raising=False)
+    monkeypatch.delenv("SECOND_TEST_KEY", raising=False)
+    assert load_env_file(env) == 2
+    import os
+
+    assert os.environ["FIRST_TEST_KEY"] == "one" and os.environ["SECOND_TEST_KEY"] == "two"
