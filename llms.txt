@@ -172,7 +172,7 @@ print(result.content, result.offer.label, result.priced_cost)
 ## Run without installing
 
 - `llmgateway run --base-dir DIR [--profile NAME ...] [--search-port N]`: every profile in DIR plus trace search, in the foreground, set up like the tray; Ctrl+C stops all. Nothing is installed.
-- [windows/run.ps1](windows/run.ps1) (`-BaseDir`, `-Profiles`, `-Tray`) and [linux/run.sh](linux/run.sh) (`DIR`, `--profile`): the same from a repository checkout through `uv run`, which only adds missing packages.
+- [windows/run.ps1](windows/run.ps1) (`-BaseDir`, `-Profiles`, `-Tray`) runs it from a repository checkout through `uv run`, which only adds missing packages; elsewhere use `uv run --extra server llmgateway run --base-dir DIR`.
 - One config only: `uv run llmgateway serve --config llmgateway.yaml`.
 
 ## Windows

@@ -472,10 +472,10 @@ service, no startup entry, nothing written outside the repository and that folde
 ```
 
 ```bash
-linux/run.sh ~/llmgateway                          # Linux (or macOS); --profile NAME for some profiles
+uv run --extra server llmgateway run --base-dir ~/llmgateway   # Linux or macOS; --profile NAME for some profiles
 ```
 
-Both call `llmgateway run --base-dir DIR [--profile NAME ...] [--search-port N]`, which works on any system:
+The script calls `llmgateway run --base-dir DIR [--profile NAME ...] [--search-port N]`, which works on any system:
 each profile is set up exactly as the tray and the services set it up (its own state folder, `profile` tag,
 `.llmgateway/profiles/<name>/server.log`), crashed ones are restarted, and their state is printed as it
 changes. A profile whose port is already taken, for example by an installed tray or service, is reported as
