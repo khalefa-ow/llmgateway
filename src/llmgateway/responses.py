@@ -1,4 +1,5 @@
-"""Stateless Responses API adapter for Codex, and an Anthropic Messages pass-through for Claude Code."""
+"""Stateless Responses API adapter for Codex, an Anthropic Messages pass-through for Claude Code,
+and OpenAI-shaped audio endpoints (transcription and speech)."""
 
 import asyncio
 import json
@@ -10,6 +11,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 
+from llmgateway import audio as audio_api
 from llmgateway import messages as messages_api
 from llmgateway.client import LLMClient, TransportResult, parse_subscription
 from llmgateway.selector import NoOfferError
@@ -401,6 +403,101 @@ def create_app(client: LLMClient, models: list[str] | None, key: str | None, loc
         except Exception:
             log.exception("request for %s failed", model)
             return error("Gateway request failed", 502)
+
+    def audio_route(model: Any, api: str, request: Request) -> tuple[Any, dict, Response | None]:
+        """Checks shared by both audio endpoints: the model, the allowlist and the profile's policy."""
+        if not isinstance(model, str) or not model.strip() or model != model.strip():
+            return None, {}, error("Provide a non-empty model ID", 400)
+        if models is not None and model not in models:
+            return None, {}, error("Model not enabled", 404)
+        try:
+            provider = audio_api.provider_of(model)
+        except audio_api.AudioError as exc:
+            return None, {}, error(str(exc), exc.status)
+        refused = audio_api.refusal(client, provider)
+        if refused:
+            return None, {}, error(refused, 403)
+        tags = request_tags(request, {})
+        tags["api"] = api
+        return audio_api.route(model, provider), {k: str(v) for k, v in tags.items()}, None
+
+    async def audio_call(model: str, prompt: list, offer: Any, tags: dict, transport: Any) -> Response | None:
+        try:
+            await asyncio.to_thread(client.complete, model, prompt, offers=[offer], use_cache=False,
+                                    tags=tags, _transport=transport)
+        except Exception as exc:  # noqa: BLE001
+            status, message = audio_api.provider_status(exc)
+            log.warning("audio request for %s failed: %s", model, type(exc).__name__)
+            return error(message, status)
+        return None
+
+    @app.post("/v1/audio/transcriptions")
+    async def transcribe(request: Request):
+        """Speech to text, OpenAI's shape: multipart ``file`` and ``model``, optional ``language``,
+        ``prompt``, ``response_format``, ``temperature``, ``timestamp_granularities[]``."""
+        try:
+            form = await request.form()
+        except Exception:  # noqa: BLE001 - not multipart, or malformed
+            return error("Expected multipart/form-data with a file and a model", 400)
+        upload = form.get("file")
+        if upload is None or isinstance(upload, str):
+            return error("Attach the audio as the 'file' field", 400)
+        offer, tags, refused = audio_route(form.get("model"), "audio.transcriptions", request)
+        if refused:
+            return refused
+        data = await upload.read(audio_api.MAX_UPLOAD + 1)
+        if len(data) > audio_api.MAX_UPLOAD:
+            return error("Audio file is larger than 25 MB", 413)
+        if not data:
+            return error("The audio file is empty", 400)
+        options: dict[str, Any] = {k: form[k] for k in ("language", "prompt", "response_format")
+                                   if isinstance(form.get(k), str) and form[k]}
+        fmt = options.get("response_format", "json")
+        if fmt not in audio_api.TRANSCRIPTION_FORMATS:
+            return error(f"response_format must be one of {sorted(audio_api.TRANSCRIPTION_FORMATS)}", 400)
+        if form.get("temperature"):
+            try:
+                options["temperature"] = float(form["temperature"])
+            except ValueError:
+                return error("temperature must be a number", 400)
+        granularities = [g for g in form.getlist("timestamp_granularities[]") if isinstance(g, str)]
+        if granularities:
+            options["timestamp_granularities"] = granularities
+        filename = upload.filename or "audio"
+        transport = audio_api.transcriber(offer.provider, filename, data, upload.content_type, options)
+        prompt = audio_api.transcription_prompt(filename, len(data), options.get("prompt"))
+        failed = await audio_call(form["model"], prompt, offer, tags, transport)
+        if failed:
+            return failed
+        if fmt == "verbose_json" and isinstance(transport.reply, dict):
+            return JSONResponse(transport.reply)
+        if fmt in {"text", "srt", "vtt"}:
+            return Response(transport.reply, media_type="text/plain")
+        return JSONResponse({"text": transport.reply})
+
+    @app.post("/v1/audio/speech")
+    async def speak(body: dict, request: Request):
+        """Text to speech, OpenAI's shape: JSON ``model``, ``input``, ``voice``, optional
+        ``response_format`` (mp3, opus, aac, flac, wav, pcm), ``speed``, ``instructions``. Returns the audio."""
+        text = body.get("input")
+        if not isinstance(text, str) or not text.strip():
+            return error("Provide the text to speak as 'input'", 400)
+        if not isinstance(body.get("voice"), (str, dict)):
+            return error("Provide a voice, e.g. \"alloy\"", 400)
+        fmt = body.get("response_format") or "mp3"
+        if fmt not in audio_api.SPEECH_FORMATS:
+            return error(f"response_format must be one of {sorted(audio_api.SPEECH_FORMATS)}", 400)
+        offer, tags, refused = audio_route(body.get("model"), "audio.speech", request)
+        if refused:
+            return refused
+        if offer.provider == audio_api.LOCAL:
+            return error("Local Whisper only transcribes; use a speech model such as tts-1", 400)
+        options = {"voice": body["voice"], "response_format": fmt,
+                   **{k: body[k] for k in ("speed", "instructions") if body.get(k) is not None}}
+        transport = audio_api.Speak(text, options)
+        failed = await audio_call(body["model"], audio_api.speech_prompt(text, body.get("instructions")),
+                                  offer, tags, transport)
+        return failed or Response(transport.audio, media_type=audio_api.SPEECH_FORMATS[fmt])
 
     # Anything else Claude Code calls on its base URL goes to Anthropic as is.
     @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])

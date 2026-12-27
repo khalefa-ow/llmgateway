@@ -9,7 +9,7 @@ $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
     # Build on Windows because PyInstaller produces a Windows executable.
-    uv sync --extra server --extra tray --extra wandb --extra weave --extra proxy --extra standalone
+    uv sync --extra server --extra tray --extra wandb --extra weave --extra proxy --extra whisper --extra standalone
     if ($LASTEXITCODE -ne 0) { throw "uv sync failed with exit code $LASTEXITCODE" }
     # Everything about the build (entry point, bundled packages, data files) is in llmgateway.spec.
     uv run pyinstaller --noconfirm --clean --distpath $Output --workpath build (Join-Path $PSScriptRoot "llmgateway.spec")

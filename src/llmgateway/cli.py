@@ -151,18 +151,17 @@ def main(argv: list[str] | None = None) -> int:
     search.add_argument("--port", type=int, default=3999)
     search.add_argument("--env-file", default=".env", help="relative to --base-dir; WANDB_API_KEY")
     search.add_argument("--parent-pid", type=int, help=argparse.SUPPRESS)
-    service = sub.add_parser("service", help="run in the background: on Windows one tray icon for every "
-                                             "llmgateway*.yaml in --base-dir, started at logon (no admin needed); "
-                                             "on Linux `serve --config` as a systemd user unit")
-    service.add_argument("action", choices=["install", "uninstall", "start", "stop", "status", "print"])
-    service.add_argument("--port", type=int)
-    service.add_argument("--host")
-    service.add_argument("--base-dir", help="fixed working directory; remembered on Windows")
-    service.add_argument("--config", default="llmgateway.yaml", help="Linux only; on Windows the tray runs "
-                                                                     "every llmgateway*.yaml in --base-dir")
+    service = sub.add_parser("service", help="run every llmgateway*.yaml profile in --base-dir in the background, "
+                                             "plus trace search: on Windows one tray icon started at logon (no admin "
+                                             "needed), on Linux one systemd user unit per profile")
+    service.add_argument("action", choices=["install", "uninstall", "start", "stop", "restart", "status", "print"])
+    service.add_argument("--port", type=int, help=argparse.SUPPRESS)  # older single-gateway service; ignored
+    service.add_argument("--host", help=argparse.SUPPRESS)
+    service.add_argument("--config", help=argparse.SUPPRESS)
+    service.add_argument("--base-dir", help="the folder holding llmgateway*.yaml and .env; remembered on Windows")
     service.add_argument("--env-file", default=".env", help="holds LLMGATEWAY_API_KEY and provider keys")
     service.add_argument("--search-port", type=int, default=3999,
-                         help="Windows: port of the tray's trace search for all profiles; 0 turns it off")
+                         help="port of the trace search for all profiles; 0 turns it off")
     trace_last = sub.add_parser("trace-last", help="show the most recent traced run")
     trace_last.add_argument("--config", default="llmgateway.example.yaml")
     trace_last.add_argument("--json", action="store_true")
@@ -224,26 +223,30 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"error: install llmgateway[tray] for the tray icon ({exc})", file=sys.stderr)
                     return 2
                 print("profiles: " + ", ".join(p.name for p in found))
+            if args.action == "restart":
+                return svc.manage("stop", cmd, base_dir) or svc.manage("start", cmd, base_dir)
             return svc.manage(args.action, cmd, base_dir)
-        config_path = Path(args.config)
-        if not config_path.is_absolute():
-            config_path = base_dir / config_path
-        args.host, args.port = server_options(str(config_path), args.host, args.port)
-        cmd = svc.serve_command(args.port, args.host, args.config, args.env_file, base_dir)
-        if args.action == "print":
-            print(svc.systemd_unit(cmd, base_dir))
-            return 0
-        if args.action == "install":
-            remote = args.host not in {"127.0.0.1", "localhost", "::1"}
-            if remote and not (os.getenv("LLMGATEWAY_API_KEY") or env_path.is_file()):
-                print(f"error: --host {args.host} accepts other machines; put LLMGATEWAY_API_KEY in {env_path} "
-                      f"first (the service reads it from there)", file=sys.stderr)
+        if args.port or args.host or args.config:
+            print("note: --port, --host and --config are ignored; each llmgateway*.yaml in --base-dir is a "
+                  "profile with its own server: {host, port}", file=sys.stderr)
+        if args.action in {"install", "print"}:
+            try:
+                units = svc.linux_units(base_dir, env_path, args.search_port)
+            except ValueError as exc:
+                print(f"error: {exc}", file=sys.stderr)
                 return 2
-            if not config_path.is_file() or not config_path.read_text(encoding="utf-8").strip():
-                print(f"error: {config_path} is missing or empty; the gateway would serve no models "
-                      f"(use --base-dir to point at the folder that holds your config)", file=sys.stderr)
+            if not units:
+                print(f"error: no llmgateway*.yaml in {base_dir} (use --base-dir to point at the folder "
+                      f"that holds your configs)", file=sys.stderr)
                 return 2
-        return svc.manage(args.action, cmd, base_dir)
+            if args.action == "print":
+                for name, (text, _) in units.items():
+                    print(f"# {svc.unit_dir() / name}\n{text}")
+                return 0
+            if not env_path.is_file():
+                print(f"note: {env_path} does not exist yet; put provider keys (and LLMGATEWAY_API_KEY for "
+                      f"other machines) there, then run: llmgateway service restart", file=sys.stderr)
+        return svc.manage_linux(args.action, units if args.action == "install" else {})
     if args.command == "search":
         base = Path(args.base_dir).resolve()
         env_path = Path(args.env_file)

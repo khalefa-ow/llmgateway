@@ -1,4 +1,8 @@
-"""Run ``llmgateway serve`` in the background: a systemd user unit on Linux, a tray icon on Windows.
+"""Run every gateway profile of a folder in the background: a tray icon on Windows, systemd user units on Linux.
+
+On Linux ``service install`` writes one unit per ``llmgateway*.yaml`` (``llmgateway-<profile>.service``) plus
+``llmgateway-search.service``, each set up exactly as the tray sets up its children (state folder, profile tag,
+log in ``.llmgateway/profiles/<name>/server.log``). They start at login, or at boot with ``loginctl enable-linger``.
 
 On Windows a per-user startup entry (HKCU Run key, no Administrator rights needed) starts one tray icon
 (``llmgateway tray``) per folder at logon; the tray runs every ``llmgateway*.yaml`` profile in that folder as a
@@ -124,15 +128,112 @@ def proxy_command(base_dir: str | Path, env_file: str | Path, config: str | Path
             "--config", str(cfg), "--env-file", str(env.resolve())]
 
 
-def systemd_unit(cmd: list[str], workdir: Path) -> str:
-    quoted = " ".join('"%s"' % c.replace('"', r'\"') if " " in c else c for c in cmd)
-    return (f"[Unit]\nDescription=llmgateway Responses API\nAfter=network-online.target\n\n"
-            f"[Service]\nWorkingDirectory={workdir}\nExecStart={quoted}\nRestart=on-failure\nRestartSec=5\n\n"
-            f"[Install]\nWantedBy=default.target\n")
+def _quote(value: str) -> str:
+    return '"%s"' % value.replace("\\", "\\\\").replace('"', r'\"') if any(c in value for c in ' "\\') else value
+
+
+def systemd_unit(cmd: list[str], workdir: Path, env: dict[str, str] | None = None,
+                 description: str = "llmgateway", log: Path | None = None) -> str:
+    lines = [f"Environment={_quote(f'{k}={v}')}" for k, v in (env or {}).items()]
+    if log is not None:  # same place as on Windows, so "where is the log" has one answer
+        lines += [f"StandardOutput=append:{log}", "StandardError=inherit"]
+    service = "\n".join([f"WorkingDirectory={workdir}", f"ExecStart={' '.join(_quote(c) for c in cmd)}",
+                         "Environment=PYTHONUNBUFFERED=1", *lines, "Restart=on-failure", "RestartSec=5"])
+    return (f"[Unit]\nDescription={description}\nAfter=network-online.target\n\n"
+            f"[Service]\n{service}\n\n[Install]\nWantedBy=default.target\n")
+
+
+def unit_dir() -> Path:
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd" / "user"
 
 
 def unit_path() -> Path:
-    return Path.home() / ".config" / "systemd" / "user" / f"{NAME}.service"
+    """The single-gateway unit older versions installed; replaced by one unit per profile."""
+    return unit_dir() / f"{NAME}.service"
+
+
+def _unit_name(profile: str) -> str:
+    safe = "".join(c if c.isalnum() or c in "-_." else "-" for c in profile)
+    return f"{NAME}-{safe}.service"
+
+
+def linux_units(base_dir: str | Path, env_file: str | Path = ".env",
+                search_port: int = 3999) -> dict[str, tuple[str, Path]]:
+    """systemd user units for a folder, the Linux counterpart of the Windows tray: one per
+    ``llmgateway*.yaml`` profile, with the same state folder, environment and log as the tray gives it,
+    plus ``llmgateway-search`` (trace search for every profile). Maps unit name to (text, folder to create).
+
+    Raises ValueError for an unreadable profile or two profiles on one port.
+    """
+
+    from llmgateway.config import load_config
+    from llmgateway.tray import FOLDER_ENV, PROFILE_ENV, STATE_ENV, STATE_FILE, profile_files
+
+    base = Path(base_dir).resolve()
+    env_path = Path(env_file) if Path(env_file).is_absolute() else base / env_file
+    state = base / ".llmgateway"
+    units: dict[str, tuple[str, Path]] = {}
+    ports: dict[int, str] = {}
+    for path in profile_files(base):
+        try:
+            server = load_config(path).get("server") or {}
+            host, port = server.get("host") or "127.0.0.1", int(server.get("port") or 4001)
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"{path.name}: {' '.join(str(exc).split())}") from exc
+        if port in ports or (search_port and port == search_port):
+            raise ValueError(f"{path.name} and {ports.get(port, 'trace search')} both use port {port}")
+        ports[port] = path.name
+        folder = state / "profiles" / path.stem
+        env = {PROFILE_ENV: path.stem, STATE_ENV: str(state / STATE_FILE), FOLDER_ENV: str(folder)}
+        cmd = serve_command(port, host, str(path), str(env_path), folder)
+        units[_unit_name(path.stem)] = (systemd_unit(cmd, folder, env, f"llmgateway profile {path.stem} (port {port})",
+                                                     folder / "server.log"), folder)
+    if units and search_port:
+        folder = state / "search"
+        cmd = serve_command(search_port, "127.0.0.1", None, str(env_path), base, command="search")
+        units[f"{NAME}-search.service"] = (systemd_unit(cmd, base, None, f"llmgateway trace search (port {search_port})",
+                                                        folder / "search.log"), folder)
+    return units
+
+
+def installed_units() -> list[str]:
+    folder = unit_dir()
+    return sorted(p.name for p in folder.glob(f"{NAME}-*.service")) if folder.is_dir() else []
+
+
+def manage_linux(action: str, units: dict[str, tuple[str, Path]]) -> int:
+    """install / uninstall / start / stop / restart / status for every profile's unit."""
+
+    systemctl = ["systemctl", "--user"]
+    if action == "install":
+        stale = [u for u in installed_units() if u not in units]
+        if unit_path().is_file():  # the single unit of older versions
+            stale.append(unit_path().name)
+        if stale:
+            _run([*systemctl, "disable", "--now", *stale])
+            for name in stale:
+                (unit_dir() / name).unlink(missing_ok=True)
+        unit_dir().mkdir(parents=True, exist_ok=True)
+        for name, (text, folder) in units.items():
+            folder.mkdir(parents=True, exist_ok=True)
+            (unit_dir() / name).write_text(text, encoding="utf-8")
+            print(f"wrote {unit_dir() / name}")
+        if _run([*systemctl, "daemon-reload"]):
+            return 1
+        # restart, not start: a reinstall (new build, edited profile) must pick up the new command
+        return _run([*systemctl, "enable", *units]) or _run([*systemctl, "restart", *units])
+    names = installed_units() + ([unit_path().name] if unit_path().is_file() else [])
+    if not names:
+        print("not installed (run: llmgateway service install --base-dir <folder>)")
+        return 3 if action == "status" else 0
+    if action == "uninstall":
+        _run([*systemctl, "disable", "--now", *names])
+        for name in names:
+            (unit_dir() / name).unlink(missing_ok=True)
+        return _run([*systemctl, "daemon-reload"])
+    if action == "status":
+        return _run([*systemctl, "status", "--no-pager", "--lines=3", *names])
+    return _run([*systemctl, action, *names])
 
 
 def _run(args: list[str]) -> int:
@@ -268,16 +369,6 @@ def _windows(action: str, cmd: list[str], workdir: Path) -> int:
 
 
 def manage(action: str, cmd: list[str], workdir: Path) -> int:
-    if os.name == "nt":
-        return _windows(action, cmd, workdir)
-    unit = unit_path()
-    if action == "install":
-        unit.parent.mkdir(parents=True, exist_ok=True)
-        unit.write_text(systemd_unit(cmd, workdir), encoding="utf-8")
-        return (_run(["systemctl", "--user", "daemon-reload"])
-                or _run(["systemctl", "--user", "enable", "--now", NAME]))
-    if action == "uninstall":
-        _run(["systemctl", "--user", "disable", "--now", NAME])
-        unit.unlink(missing_ok=True)
-        return _run(["systemctl", "--user", "daemon-reload"])
-    return _run(["systemctl", "--user", action, "--no-pager", NAME])
+    """Windows: the tray's startup entry. (Linux uses ``manage_linux``, one unit per profile.)"""
+
+    return _windows(action, cmd, workdir)

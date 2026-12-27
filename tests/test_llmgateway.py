@@ -922,3 +922,31 @@ def test_profile_files_sit_directly_in_its_folder(tmp_path, monkeypatch):
     folder.mkdir(parents=True)
     (folder / "traces.sqlite").write_bytes(b"")
     assert local_databases(tmp_path) == {"local:work": folder / "traces.sqlite"}
+
+
+def test_linux_service_units_match_the_tray(tmp_path):
+    from llmgateway import service
+
+    (tmp_path / "llmgateway1.yaml").write_text("server: {port: 4001}\n", encoding="utf-8")
+    (tmp_path / "llmgateway work.yaml").write_text("server: {port: 4002, host: 0.0.0.0}\n", encoding="utf-8")
+    (tmp_path / "llmgateway.example.yaml").write_text("server: {port: 4001}\n", encoding="utf-8")  # not a profile
+    units = service.linux_units(tmp_path, ".env")
+    assert sorted(units) == ["llmgateway-llmgateway-work.service", "llmgateway-llmgateway1.service",
+                             "llmgateway-search.service"]
+    text, folder = units["llmgateway-llmgateway1.service"]
+    state = tmp_path.resolve() / ".llmgateway"
+    assert folder == state / "profiles" / "llmgateway1"
+    assert f"WorkingDirectory={folder}" in text and f"StandardOutput=append:{folder / 'server.log'}" in text
+    q = service._quote
+    assert "Environment=LLMGATEWAY_PROFILE=llmgateway1" in text
+    assert "Environment=" + q(f"LLMGATEWAY_STATE_DIR={folder}") in text
+    assert "--port 4001 --host 127.0.0.1" in text and q(str(tmp_path.resolve() / ".env")) in text
+    work, _ = units["llmgateway-llmgateway-work.service"]
+    assert "--port 4002 --host 0.0.0.0" in work and '"' in work  # the path with a space is quoted
+    search, _ = units["llmgateway-search.service"]
+    assert " search --port 3999 --host 127.0.0.1 --base-dir " in search
+    assert "llmgateway-search.service" not in service.linux_units(tmp_path, ".env", search_port=0)
+
+    (tmp_path / "llmgateway3.yaml").write_text("server: {port: 4001}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="both use port 4001"):
+        service.linux_units(tmp_path)

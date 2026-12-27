@@ -496,3 +496,182 @@ def test_claude_code_follows_profile_policy(tmp_path, providers, login, allowed)
         assert reply.status_code == 403 and not seen  # never reaches Anthropic
         assert reply.json()["error"]["type"] == "permission_error"
         assert "policy.providers" in reply.json()["error"]["message"]
+
+
+class FakeTranscription:
+    def __init__(self, text):
+        self.text = text
+        self._hidden_params = {"response_cost": 0.0006}
+
+    def model_dump(self):
+        return {"text": self.text, "duration": 6.0, "_hidden": 1}
+
+
+def audio_gateway(tmp_path, providers=None, models=None):
+    selector = SimpleNamespace(rank=lambda model, **kw: [], policy=SimpleNamespace(providers=providers))
+    tracer = Tracer(project_files={"local": tmp_path / "l.json"})
+    tracer.wants_text = True
+    client = LLMClient(selector=selector, tracer=tracer)
+    return create_app(client, models, "test", profile="work"), tracer.records
+
+
+AUTH = {"authorization": "Bearer test"}
+
+
+def test_audio_transcription_calls_litellm_and_traces(tmp_path, monkeypatch):
+    import litellm
+
+    calls = []
+
+    def transcription(**kw):
+        calls.append(kw)
+        return FakeTranscription("hello world")
+
+    monkeypatch.setattr(litellm, "transcription", transcription)
+    app, records = audio_gateway(tmp_path, providers=("sub/openai", "openai"))
+    with TestClient(app) as http:
+        reply = http.post("/v1/audio/transcriptions", headers={**AUTH, "x-trace-name": "notes"},
+                          data={"model": "whisper-1", "language": "en", "temperature": "0"},
+                          files={"file": ("memo.mp3", b"ID3fakeaudio", "audio/mpeg")})
+        verbose = http.post("/v1/audio/transcriptions", headers=AUTH,
+                            data={"model": "whisper-1", "response_format": "verbose_json"},
+                            files={"file": ("memo.mp3", b"x", "audio/mpeg")})
+        text = http.post("/v1/audio/transcriptions", headers=AUTH,
+                         data={"model": "whisper-1", "response_format": "text"},
+                         files={"file": ("memo.mp3", b"x", "audio/mpeg")})
+    assert reply.status_code == 200 and reply.json() == {"text": "hello world"}
+    assert calls[0]["model"] == "whisper-1" and calls[0]["file"] == ("memo.mp3", b"ID3fakeaudio", "audio/mpeg")
+    assert calls[0]["language"] == "en" and calls[0]["temperature"] == 0.0
+    assert verbose.json() == {"text": "hello world", "duration": 6.0}
+    assert text.text == "hello world" and text.headers["content-type"].startswith("text/plain")
+    record = records[0]
+    assert record.status == "succeeded" and record.provider == "openai" and record.reported_cost == 0.0006
+    assert record.tags["api"] == "audio.transcriptions" and record.tags["name"] == "notes"
+    assert record.tags["profile"] == "work"
+    assert "memo.mp3" in record._text[0][0]["content"] and record._text[1] == "hello world"
+
+
+def test_audio_speech_returns_audio_and_traces(tmp_path, monkeypatch):
+    import litellm
+
+    calls = []
+
+    def speech(**kw):
+        calls.append(kw)
+        return SimpleNamespace(content=b"RIFFwav", _hidden_params={"response_cost": 0.00015})
+
+    monkeypatch.setattr(litellm, "speech", speech)
+    app, records = audio_gateway(tmp_path)
+    with TestClient(app) as http:
+        reply = http.post("/v1/audio/speech", headers=AUTH, json={
+            "model": "tts-1", "input": "Hello there", "voice": "alloy", "response_format": "wav", "speed": 1.2})
+    assert reply.status_code == 200 and reply.content == b"RIFFwav"
+    assert reply.headers["content-type"] == "audio/wav"
+    assert calls == [{"model": "tts-1", "input": "Hello there", "voice": "alloy", "response_format": "wav",
+                      "speed": 1.2}]
+    record = records[0]
+    assert record.tags["api"] == "audio.speech" and record.reported_cost == 0.00015
+    assert record._text[0][-1]["content"] == "Hello there" and record._text[1].startswith("[audio] wav")
+
+
+def test_audio_requests_are_checked_before_calling_the_provider(tmp_path, monkeypatch):
+    import litellm
+
+    def never(**kw):
+        raise AssertionError("provider called")
+
+    monkeypatch.setattr(litellm, "transcription", never)
+    monkeypatch.setattr(litellm, "speech", never)
+    upload = {"file": ("a.mp3", b"x", "audio/mpeg")}
+    app, _ = audio_gateway(tmp_path, providers=("sub/openai",))  # no paid openai: refused
+    with TestClient(app) as http:
+        refused = http.post("/v1/audio/speech", headers=AUTH, json={"model": "tts-1", "input": "hi", "voice": "alloy"})
+        groq = http.post("/v1/audio/transcriptions", headers=AUTH, data={"model": "groq/whisper-large-v3"}, files=upload)
+        no_file = http.post("/v1/audio/transcriptions", headers=AUTH, data={"model": "whisper-1"})
+        no_text = http.post("/v1/audio/speech", headers=AUTH, json={"model": "tts-1", "voice": "alloy"})
+        bad_fmt = http.post("/v1/audio/speech", headers=AUTH,
+                            json={"model": "tts-1", "input": "hi", "voice": "alloy", "response_format": "ogg"})
+        no_key = http.post("/v1/audio/speech", json={"model": "tts-1", "input": "hi", "voice": "alloy"})
+    assert refused.status_code == 403 and "add openai to policy.providers" in refused.json()["error"]["message"]
+    assert groq.status_code == 403 and "groq" in groq.json()["error"]["message"]
+    assert no_file.status_code == 400 and no_text.status_code == 400 and bad_fmt.status_code == 400
+    assert no_key.status_code == 401
+    app, _ = audio_gateway(tmp_path, models=["whisper-1"])  # serve --model allowlist
+    with TestClient(app) as http:
+        assert http.post("/v1/audio/speech", headers=AUTH,
+                         json={"model": "tts-1", "input": "hi", "voice": "alloy"}).status_code == 404
+
+
+def test_audio_provider_errors_reach_the_caller(tmp_path, monkeypatch):
+    import litellm
+
+    class BadRequest(Exception):
+        status_code = 400
+        message = "Invalid file format."
+
+    def transcription(**kw):
+        raise BadRequest()
+
+    def speech(**kw):
+        raise ConnectionError("down")
+
+    monkeypatch.setattr(litellm, "transcription", transcription)
+    monkeypatch.setattr(litellm, "speech", speech)
+    app, records = audio_gateway(tmp_path)
+    with TestClient(app) as http:
+        bad = http.post("/v1/audio/transcriptions", headers=AUTH, data={"model": "whisper-1"},
+                        files={"file": ("a.txt", b"not audio", "text/plain")})
+        down = http.post("/v1/audio/speech", headers=AUTH, json={"model": "tts-1", "input": "hi", "voice": "alloy"})
+    assert bad.status_code == 400 and bad.json()["error"]["message"] == "Invalid file format."
+    assert down.status_code == 502
+    assert [r.status for r in records] == ["failed", "failed"]
+
+def test_local_whisper_transcribes_free_under_any_policy(tmp_path, monkeypatch):
+    from llmgateway import audio
+
+    seen = []
+
+    class FakeWhisper:
+        def transcribe(self, samples, **kw):
+            seen.append(kw)
+            segs = [SimpleNamespace(start=0.0, end=1.5, text=" Hello", words=None),
+                    SimpleNamespace(start=1.5, end=3.25, text=" world.", words=None)]
+            return iter(segs), SimpleNamespace(language="en", duration=3.3)
+
+    monkeypatch.setattr(audio, "local_sizes", lambda: ["tiny", "small"])
+    monkeypatch.setattr(audio, "local_model", lambda size: seen.append(size) or FakeWhisper())
+    monkeypatch.setattr(audio, "decode", lambda data: [0.0])
+    app, records = audio_gateway(tmp_path, providers=("sub/openai",))  # no paid provider listed: still allowed
+    upload = {"file": ("memo.wav", b"RIFF", "audio/wav")}
+    with TestClient(app) as http:
+        plain = http.post("/v1/audio/transcriptions", headers=AUTH,
+                          data={"model": "local/whisper-small", "language": "en", "prompt": "names: Ada"}, files=upload)
+        srt = http.post("/v1/audio/transcriptions", headers=AUTH,
+                        data={"model": "local/whisper-small", "response_format": "srt"}, files=upload)
+        vtt = http.post("/v1/audio/transcriptions", headers=AUTH,
+                        data={"model": "local/whisper-small", "response_format": "vtt"}, files=upload)
+        unknown = http.post("/v1/audio/transcriptions", headers=AUTH,
+                            data={"model": "local/whisper-huge"}, files=upload)
+        speech = http.post("/v1/audio/speech", headers=AUTH,
+                           json={"model": "local/whisper-small", "input": "hi", "voice": "alloy"})
+    assert plain.status_code == 200 and plain.json() == {"text": "Hello world."}
+    assert seen[0] == "small" and seen[1]["language"] == "en" and seen[1]["initial_prompt"] == "names: Ada"
+    assert srt.text == "1\n00:00:00,000 --> 00:00:01,500\nHello\n\n2\n00:00:01,500 --> 00:00:03,250\nworld.\n"
+    assert vtt.text.startswith("WEBVTT\n\n00:00:00.000 --> 00:00:01.500\nHello\n")
+    assert unknown.status_code == 400 and "tiny, small" in unknown.json()["error"]["message"]
+    assert speech.status_code == 400
+    assert records[0].provider == "local" and records[0].reported_cost == 0.0 and records[0].status == "succeeded"
+
+
+def test_local_whisper_rejects_files_that_are_not_audio(tmp_path, monkeypatch):
+    pytest.importorskip("av")
+    pytest.importorskip("numpy")
+    from llmgateway import audio
+
+    monkeypatch.setattr(audio, "local_sizes", lambda: ["tiny"])
+    monkeypatch.setattr(audio, "local_model", lambda size: SimpleNamespace())
+    app, _ = audio_gateway(tmp_path)
+    with TestClient(app) as http:
+        reply = http.post("/v1/audio/transcriptions", headers=AUTH, data={"model": "local/whisper-tiny"},
+                          files={"file": ("x.wav", b"not audio at all", "audio/wav")})
+    assert reply.status_code == 400 and reply.json()["error"]["message"] == "Could not decode the audio file"

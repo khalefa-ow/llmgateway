@@ -404,13 +404,47 @@ After exiting Claude Code, use `jobs` to find the proxy job, bring it to the
 foreground with `fg %1` (replace `1` with its job number), and press Ctrl+C.
 Run `unset LITELLM_PROXY_API_KEY` to clear the shell variable.
 
+
+### Audio
+
+The gateway also serves OpenAI's audio API, so any OpenAI SDK or `curl` can use it:
+`POST /v1/audio/transcriptions` (speech to text) and `POST /v1/audio/speech` (text to speech).
+
+```bash
+curl -s http://127.0.0.1:4001/v1/audio/transcriptions -F model=whisper-1 -F file=@memo.mp3
+curl -s http://127.0.0.1:4001/v1/audio/speech -H "Content-Type: application/json" \
+  -d '{"model": "tts-1", "voice": "alloy", "input": "Hello"}' -o hello.mp3
+```
+
+Name the model as LiteLLM does: `whisper-1`, `gpt-4o-transcribe`, `tts-1`, `gpt-4o-mini-tts`, or
+`groq/whisper-large-v3` and other `<provider>/<model>` ids. That model is called as named, without
+route ranking or fallback. The gateway needs the provider's API key (`OPENAI_API_KEY`, `GROQ_API_KEY`), and
+the profile's `policy.providers` must list the provider. Subscriptions don't cover audio. Uploads are
+limited to 25 MB. Each call is traced with its cost and, with content tracing on, the transcript or the
+spoken text; the audio itself is never stored.
+
+**Local Whisper (free, offline).** `local/whisper-<size>` transcribes on the gateway's own machine with
+[faster-whisper](https://github.com/SYSTRAN/faster-whisper): no key, no cost, and every profile allows it.
+Install it with `uv sync --extra whisper`; the Windows exe includes it.
+
+```bash
+curl -s http://127.0.0.1:4001/v1/audio/transcriptions -F model=local/whisper-small -F file=@memo.mp3
+```
+
+Sizes: `tiny`, `base`, `small`, `medium`, `large-v3`, `turbo`, `distil-large-v3`, and English-only `.en`
+variants. Each one downloads once from Hugging Face (tiny about 75 MB, small 0.5 GB, large-v3 3 GB) and stays
+loaded, so the first call is slower. On a CPU, `small` or `turbo` is a good balance. Set
+`LLMGATEWAY_WHISPER_DEVICE` (`auto`, `cpu`, `cuda`), `LLMGATEWAY_WHISPER_COMPUTE` (`auto`, `int8`, `float16`)
+or `LLMGATEWAY_WHISPER_DIR` (download folder) to tune it. Local Whisper only transcribes; speech needs a
+provider model such as `tts-1`.
+
 ## Run as a background service
 
 ```bash
 uv run llmgateway service install --base-dir .    # Windows: one tray for every llmgateway*.yaml here
-                                                  # Linux: systemd user unit for --config, enabled + started
-uv run llmgateway service status | stop | start | uninstall
-uv run llmgateway service print                    # show the unit/task without installing
+                                                  # Linux: one systemd user unit per llmgateway*.yaml + trace search
+uv run llmgateway service status | stop | start | restart | uninstall
+uv run llmgateway service print                    # Linux: show the units without installing
 ```
 
 On Windows, `service install` adds one per-user startup entry (`HKCU\...\Run`, **no Administrator rights
@@ -447,8 +481,33 @@ versions (one per port, `llmgateway-4001`).
 
 `--base-dir` (default: the current directory) must hold your `llmgateway*.yaml` files and a `.env` with provider
 keys, shared by every profile (plus `LLMGATEWAY_API_KEY` if a profile's `host` lets other machines in).
-On Linux, `service` installs one `serve --config` systemd user unit; `loginctl enable-linger $USER` keeps it
-running without a login session.
+On Linux, `service install` writes one systemd user unit per profile, `llmgateway-<profile>.service`, set up
+like the tray's children: the same state folder, `profile` tag and `server.log`. It also writes
+`llmgateway-search.service` for trace search on 3999, then enables and (re)starts them all. Units of profiles
+that no longer exist are removed. Run `install` again after adding or removing a profile or changing its port;
+`restart` picks up an edited profile or `.env`. `loginctl enable-linger $USER` keeps them running without a
+login session.
+
+### Linux installer
+
+[`linux/install.sh`](linux/install.sh) installs the app and the services in one step, without root. It needs
+[`uv`](https://docs.astral.sh/uv/) and a systemd user session (most desktop and server distributions; WSL with
+systemd enabled).
+
+```bash
+git clone https://github.com/khalefa-ow/llmgateway && cd llmgateway
+bash linux/install.sh                              # profiles in ~/llmgateway, app in ~/.local/share/llmgateway
+bash linux/install.sh --config-dir /srv/trace --linger   # another folder; keep running after logout, start at boot
+bash linux/install.sh --uninstall                  # removes the services and the app, keeps profiles and traces
+```
+
+It installs the exact versions in `uv.lock` into a private environment (the repository can be deleted
+afterwards) with the `server`, `wandb`, `weave` and `whisper` extras (`--extras "..."` to change them, for
+example adding `proxy` and `codex` for subscriptions), and links `~/.local/bin/llmgateway`. If the folder has no
+`llmgateway*.yaml` yet, it writes a starter profile on port 4001 that needs no keys, plus `policy.yaml`. If
+there is no `.env`, it creates an empty one that only you can read. Then it runs `llmgateway service install`.
+Without systemd (a container, WSL without systemd) it installs the app and prints the commands to start
+profiles by hand. Run it again after `git pull` to update: it reinstalls and restarts the services.
 
 ### Windows executable (no Python on the target machine)
 

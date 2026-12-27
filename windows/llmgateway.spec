@@ -12,6 +12,7 @@ datas = [(os.path.join(ROOT, 'llmgateway.yaml'), '.'), (os.path.join(ROOT, 'poli
 binaries = []
 hiddenimports = ['uvicorn.logging', 'uvicorn.loops.auto', 'uvicorn.protocols.http.auto', 'uvicorn.protocols.websockets.auto']
 hiddenimports += collect_submodules('llmgateway')
+hiddenimports += ['python_multipart', 'multipart']  # file uploads (/v1/audio/transcriptions); imported lazily by Starlette
 tmp_ret = collect_all('litellm')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('tiktoken')
@@ -22,6 +23,10 @@ tmp_ret = collect_all('wandb')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('weave')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+# Local Whisper (local/whisper-<size>): CTranslate2's DLLs, PyAV's FFmpeg, faster-whisper's VAD model.
+for package in ('faster_whisper', 'ctranslate2', 'av', 'tokenizers'):
+    tmp_ret = collect_all(package)
+    datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
 
 a = Analysis(
