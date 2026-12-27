@@ -14,9 +14,11 @@ from llmgateway import build_client
 
 root = Path(__file__).resolve().parent.parent
 
-# build_client loads .env (existing environment variables win) and reads llmgateway.yaml.
+# build_client loads .env (existing environment variables win) and reads your llmgateway.yaml
+# (a copy of llmgateway.example.yaml), or the example itself if there is no copy.
 # Codex subscription authentication comes from LiteLLM's saved ChatGPT OAuth login, not an API key.
-client = build_client(root / "llmgateway.yaml", env_file=root / ".env")
+config = root / "llmgateway.yaml" if (root / "llmgateway.yaml").exists() else root / "llmgateway.example.yaml"
+client = build_client(config, env_file=root / ".env")
 
 # Luna is the most efficient current subscription model for focused tasks. Override with
 # CODEX_MODEL if your plan or workspace exposes a different catalog.

@@ -101,7 +101,7 @@ profiles=("$CONFIG_DIR"/llmgateway*.yaml "$CONFIG_DIR"/llmgateway*.yml)
 shopt -u nullglob
 if [ ${#profiles[@]} -eq 0 ]; then
     # Works with nothing set up: no keys, no W&B, no subscription. Edit it, or add more llmgateway*.yaml.
-    [ -f "$CONFIG_DIR/policy.yaml" ] || cp "$SOURCE_DIR/policy.yaml" "$CONFIG_DIR/policy.yaml"
+    [ -f "$CONFIG_DIR/policy.yaml" ] || cp "$SOURCE_DIR/policy.example.yaml" "$CONFIG_DIR/policy.yaml"
     cat > "$CONFIG_DIR/llmgateway.yaml" <<'EOF'
 # A gateway profile: one llmgateway*.yaml = one gateway on its own port. Full reference:
 # llmgateway.example.yaml in the repository. Keys go in .env next to this file, never here.

@@ -1,9 +1,14 @@
-# llmgateway configuration. Load with:
+# llmgateway configuration. Copy this file to llmgateway.yaml (git ignores it) and edit the copy. Load with:
 #   from llmgateway.config import build_client; client = build_client("llmgateway.yaml")
 # Credentials are NOT configured here (and are rejected if present): set provider env vars
 # such as OPENROUTER_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, DEEPSEEK_API_KEY.
 
-policy_file: policy.yaml   # default routing policy; keys under `policy:` here override it
+policy_file: policy.example.yaml   # routing policy, relative to this file; copy it to policy.yaml to
+                                   # customize and point this at the copy. Keys under `policy:` override it
+
+server:                       # `llmgateway serve`, and each tray / systemd profile
+  host: 127.0.0.1             # 0.0.0.0 accepts other machines (then LLMGATEWAY_API_KEY is required)
+  port: 4001
 
 client:
   max_attempts: 3             # offers tried in price order; 1 disables fallback

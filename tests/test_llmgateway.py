@@ -962,3 +962,35 @@ def test_env_file_with_byte_order_mark_loads_its_first_key(tmp_path, monkeypatch
     import os
 
     assert os.environ["FIRST_TEST_KEY"] == "one" and os.environ["SECOND_TEST_KEY"] == "two"
+
+def test_run_foreground_starts_profiles_and_stops_them(tmp_path, monkeypatch):
+    import io
+    import threading
+
+    from llmgateway import tray
+
+    (tmp_path / "llmgateway1.yaml").write_text("server: {port: 4601}\n", encoding="utf-8")
+    (tmp_path / "llmgateway2.yaml").write_text("server: {port: 4602}\n", encoding="utf-8")
+    events = []
+    monkeypatch.setattr(tray.Gateway, "start", lambda self: events.append(("start", self.url)))
+    monkeypatch.setattr(tray.Gateway, "stop", lambda self: events.append(("stop", self.url)))
+    monkeypatch.setattr(tray.Gateway, "watch", lambda self: None)
+    monkeypatch.setattr(tray.Gateway, "state", lambda self: "running")
+    stop = threading.Event()
+    stop.set()  # stop at the first check
+    out = io.StringIO()
+
+    assert tray.run_foreground(tmp_path, tmp_path / ".env", 3998, None, out=out, stop=stop) == 0
+    started = {url for kind, url in events if kind == "start"}
+    stopped = {url for kind, url in events if kind == "stop"}
+    assert started == stopped == {"http://127.0.0.1:4601", "http://127.0.0.1:4602", "http://127.0.0.1:3998"}
+    assert "Ctrl+C stops everything" in out.getvalue() and "server.log" in out.getvalue()
+    state = json.loads((tmp_path / ".llmgateway" / "tray.json").read_text()) if (tmp_path / ".llmgateway" / "tray.json").exists() else {}
+    assert all(p.get("autostart", True) for p in state.get("profiles", {}).values())  # the tray's choices untouched
+
+    events.clear()
+    assert tray.run_foreground(tmp_path, tmp_path / ".env", 0, ["llmgateway2"], out=out, stop=stop) == 0
+    assert {url for kind, url in events if kind == "start"} == {"http://127.0.0.1:4602"}  # search off, one profile
+    assert tray.run_foreground(tmp_path, tmp_path / ".env", 0, ["nope"], out=out, stop=stop) == 2
+    assert "no profile named nope" in out.getvalue()
+    assert tray.run_foreground(tmp_path / "empty", tmp_path / ".env", 0, None, out=out, stop=stop) == 2

@@ -147,8 +147,9 @@ print(result.content, result.offer.label, result.priced_cost)
 
 - [Skill for other codebases](skills/llmgateway/SKILL.md): what a coding agent needs to call llmgateway from another project. Install it with `/plugin install llmgateway --marketplace khalefa-ow/llmgateway` (manifests in `.claude-plugin/`), or copy `skills/llmgateway/` into a project's `.claude/skills/`.
 - [README](README.md): install, price quotes, Python API, YAML config, routing policy, tracing, trace search, subscriptions, Codex CLI and Claude Code setup
-- [Example config](llmgateway.example.yaml): every config section with comments
-- [Routing policy](policy.yaml): the default provider and quantization policy
+- [Example config](llmgateway.example.yaml): every config section with comments; copy it to `llmgateway.yaml`
+- [Routing policy](policy.example.yaml): the default provider and quantization policy (copy to `policy.yaml` to change it)
+- Your own configs: copy `llmgateway.example.yaml` to `llmgateway.yaml` (and `policy.example.yaml` to `policy.yaml`); git ignores the copies
 
 ## Code
 
@@ -166,7 +167,13 @@ print(result.content, result.offer.label, result.priced_cost)
 - [tray.py](src/llmgateway/tray.py): Windows tray that runs one `serve` child per `llmgateway*.yaml` in a base folder
 - [proxy.py](src/llmgateway/proxy.py): bundled LiteLLM proxy for the Claude subscription
 - [cache.py](src/llmgateway/cache.py): SQLite response cache
-- [cli.py](src/llmgateway/cli.py): `llmgateway` command: `quote`, `serve`, `tray`, `service`, `search`, `traces`, `trace-last`, `project`, `proxy`
+- [cli.py](src/llmgateway/cli.py): `llmgateway` command: `quote`, `serve`, `run`, `tray`, `service`, `search`, `traces`, `trace-last`, `project`, `proxy`
+
+## Run without installing
+
+- `llmgateway run --base-dir DIR [--profile NAME ...] [--search-port N]`: every profile in DIR plus trace search, in the foreground, set up like the tray; Ctrl+C stops all. Nothing is installed.
+- [windows/run.ps1](windows/run.ps1) (`-BaseDir`, `-Profiles`, `-Tray`) and [linux/run.sh](linux/run.sh) (`DIR`, `--profile`): the same from a repository checkout through `uv run`, which only adds missing packages.
+- One config only: `uv run llmgateway serve --config llmgateway.yaml`.
 
 ## Windows
 

@@ -132,7 +132,7 @@ If both set the same key, the body value is used. To name calls from a different
 
 ```bash
 uv run python examples/tracing.py                          # tracing from config: JSONL + cost + summary (offline)
-uv run python examples/tracing.py --real                   # same, via llmgateway.yaml (W&B/Weave if enabled)
+uv run python examples/tracing.py --real                   # same, via your llmgateway.yaml, else the example (W&B/Weave if enabled)
 uv run python examples/try_all.py                          # offline: ranking, fallback, cache, trace, YAML
 uv run python examples/try_all.py --online                 # + real price quote (network, no keys)
 uv run python examples/try_all.py --live    # + one real call (needs a provider key)
@@ -146,7 +146,12 @@ uv run --extra dev pytest   # offline, no keys needed
 
 ## YAML configuration
 
-Copy [llmgateway.example.yaml](llmgateway.example.yaml) and load it:
+Copy [llmgateway.example.yaml](llmgateway.example.yaml) to `llmgateway.yaml` and load it. Git ignores your
+copies (`llmgateway*.yaml` and `policy.yaml` in the repository root), so they never get committed:
+
+```bash
+cp llmgateway.example.yaml llmgateway.yaml
+```
 
 ```python
 from llmgateway import build_client
@@ -159,8 +164,9 @@ variables instead.
 
 ### Routing policy file
 
-The default routing policy lives in [policy.yaml](policy.yaml) and is loaded with `policy_file: policy.yaml`
-in the main config (relative to that config file). Keys under an inline `policy:` section override it.
+The default routing policy lives in [policy.example.yaml](policy.example.yaml) and is loaded with
+`policy_file: policy.example.yaml` in the main config (relative to that config file). To change it, copy it
+to `policy.yaml` and set `policy_file: policy.yaml`. Keys under an inline `policy:` section override it.
 
 `providers` may include subscription entries: `sub/openai` (alias `sub/chatgpt`) for the ChatGPT/Codex
 subscription, `sub/anthropic` for the Claude subscription, or `sub` for both. For a plain model name such as
@@ -454,6 +460,28 @@ loaded, so the first call is slower. On a CPU, `small` or `turbo` is a good bala
 or `LLMGATEWAY_WHISPER_DIR` (download folder) to tune it. Local Whisper only transcribes; speech needs a
 provider model such as `tts-1`.
 
+## Run without installing
+
+Run every `llmgateway*.yaml` profile of a folder straight from this repository, in the foreground: no exe, no
+service, no startup entry, nothing written outside the repository and that folder. Trace search starts on
+3999 (and the subscription proxy on 4000 when a profile enables it). Ctrl+C stops them all. Only
+[`uv`](https://docs.astral.sh/uv/) is needed; the first run sets up the dependencies.
+
+```powershell
+.\windows\run.ps1 -BaseDir C:\trace                # Windows; -Profiles a,b for some profiles, -Tray for the icon
+```
+
+```bash
+linux/run.sh ~/llmgateway                          # Linux (or macOS); --profile NAME for some profiles
+```
+
+Both call `llmgateway run --base-dir DIR [--profile NAME ...] [--search-port N]`, which works on any system:
+each profile is set up exactly as the tray and the services set it up (its own state folder, `profile` tag,
+`.llmgateway/profiles/<name>/server.log`), crashed ones are restarted, and their state is printed as it
+changes. A profile whose port is already taken, for example by an installed tray or service, is reported as
+"port in use by another program" and the others still start. To run a single config without any of this:
+`uv run llmgateway serve --config llmgateway.yaml`.
+
 ## Run as a background service
 
 ```bash
@@ -520,7 +548,8 @@ bash linux/install.sh --uninstall                  # removes the services and th
 It installs the exact versions in `uv.lock` into a private environment (the repository can be deleted
 afterwards) with the `server`, `wandb`, `weave` and `whisper` extras (`--extras "..."` to change them, for
 example adding `proxy` and `codex` for subscriptions), and links `~/.local/bin/llmgateway`. If the folder has no
-`llmgateway*.yaml` yet, it writes a starter profile on port 4001 that needs no keys, plus `policy.yaml`. If
+`llmgateway*.yaml` yet, it writes a starter profile on port 4001 that needs no keys, plus `policy.yaml` (a copy of
+`policy.example.yaml`). If
 there is no `.env`, it creates an empty one that only you can read. Then it runs `llmgateway service install`.
 Without systemd (a container, WSL without systemd) it installs the app and prints the commands to start
 profiles by hand. Run it again after `git pull` to update: it reinstalls and restarts the services.

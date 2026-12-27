@@ -9,8 +9,10 @@ root = Path(__file__).resolve().parent.parent
 for var in ("ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS"):
     os.environ.pop(var, None)
 
-# build_client loads .env (existing environment variables win) and reads llmgateway.yaml.
-client = build_client(root / "llmgateway.yaml", env_file=root / ".env")
+# build_client loads .env (existing environment variables win) and reads your llmgateway.yaml
+# (a copy of llmgateway.example.yaml), or the example itself if there is no copy.
+config = root / "llmgateway.yaml" if (root / "llmgateway.yaml").exists() else root / "llmgateway.example.yaml"
+client = build_client(config, env_file=root / ".env")
 
 # .env has no proxy key: pick one. Without a database both must be the same value.
 os.environ.setdefault("LITELLM_MASTER_KEY", "sk-admin-xxxx")

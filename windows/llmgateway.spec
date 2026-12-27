@@ -8,7 +8,7 @@ from PyInstaller.utils.hooks import collect_all
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, '..'))  # the repository; SPECPATH is this folder
 
-datas = [(os.path.join(ROOT, 'llmgateway.yaml'), '.'), (os.path.join(ROOT, 'policy.yaml'), '.')]
+datas = [(os.path.join(ROOT, 'llmgateway.example.yaml'), '.'), (os.path.join(ROOT, 'policy.example.yaml'), '.')]
 binaries = []
 hiddenimports = ['uvicorn.logging', 'uvicorn.loops.auto', 'uvicorn.protocols.http.auto', 'uvicorn.protocols.websockets.auto']
 hiddenimports += collect_submodules('llmgateway')

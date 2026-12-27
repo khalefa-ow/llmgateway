@@ -72,7 +72,7 @@ def online_quote() -> None:
         print("  ", r.offer.label, f"${r.offer.estimate_cost(1000, 200):.6f} per 1k in/200 out")
 
 
-def live_call(config: str = "llmgateway.yaml") -> None:
+def live_call(config: str = "llmgateway.yaml" if Path("llmgateway.yaml").exists() else "llmgateway.example.yaml") -> None:
     """Real call. The client comes from the YAML, so its trace.path (JSONL), print_cost and
     wandb settings apply, and traces persist (unlike the offline demo's temporary directory)."""
 

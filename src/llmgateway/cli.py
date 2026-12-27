@@ -141,6 +141,14 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--env-file", default=".env")
     serve.add_argument("--policy-file", help="routing policy override")
     serve.add_argument("--parent-pid", type=int, help=argparse.SUPPRESS)  # exit when this process (the tray) dies
+    run = sub.add_parser("run", help="run every llmgateway*.yaml profile in --base-dir in this terminal, plus "
+                                     "trace search, with nothing installed (no tray icon, no startup entry, no "
+                                     "service); Ctrl+C stops them all")
+    run.add_argument("--base-dir", default=".", help="folder that holds the llmgateway*.yaml profiles and .env")
+    run.add_argument("--env-file", default=".env", help="relative to --base-dir; provider keys for every profile")
+    run.add_argument("--profile", action="append", metavar="NAME",
+                     help="run only this profile (file name without .yaml); repeat for several")
+    run.add_argument("--search-port", type=int, default=3999, help="port of the trace search; 0 turns it off")
     tray = sub.add_parser("tray", help="one tray icon that runs and controls every llmgateway*.yaml profile "
                                        "in --base-dir (each with its own log, traces, cache and trace project)")
     tray.add_argument("--base-dir", help="folder that holds the llmgateway*.yaml profiles and .env; remembered on Windows")
@@ -267,6 +275,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"trace search for {base}: http://{shown}:{args.port}/traces", file=sys.stderr)
         uvicorn.run(create_search_app(base, key), host=args.host, port=args.port)
         return 0
+    if args.command == "run":
+        from llmgateway.tray import run_foreground
+
+        workdir = Path(args.base_dir).resolve()
+        env_path = Path(args.env_file)
+        env_path = env_path if env_path.is_absolute() else workdir / env_path
+        load_env_file(env_path)  # every profile's `serve` inherits these (and also reads --env-file itself)
+        return run_foreground(workdir, env_path, args.search_port, args.profile)
     if args.command == "tray":
         from llmgateway import service as svc
         from llmgateway.tray import run_tray

@@ -24,6 +24,7 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
+from typing import Any
 
 MAX_RESTARTS = 5
 STABLE_SECONDS = 60  # a server that stayed up this long resets the failure count
@@ -511,6 +512,96 @@ def subscription_proxy(base: Path, env_file: Path, profiles: Profiles) -> Gatewa
     return None
 
 
+def sync_proxy_keys() -> None:
+    """A single-user proxy has no virtual-key database, so its master key must match the gateway key
+    exactly. Keep all aliases synchronized for the children."""
+
+    gateway_key = os.environ.get("LLMGATEWAY_API_KEY", "")
+    if gateway_key:
+        os.environ["LITELLM_PROXY_API_KEY"] = gateway_key
+        os.environ["LITELLM_MASTER_KEY"] = gateway_key
+
+
+def run_foreground(base: Path, env_file: Path, search_port: int = 3999, only: list[str] | None = None,
+                   out: Any = None, stop: threading.Event | None = None) -> int:
+    """``llmgateway run``: the tray without an icon or anything installed. Starts every profile in ``base``
+    (or the ``only`` ones, by name), trace search and, if a profile needs it, the subscription proxy, each
+    set up exactly as the tray does; prints their state as it changes, restarts crashed ones, and stops them
+    all on Ctrl+C (or when ``stop`` is set). Returns 1 when nothing could start."""
+
+    import sys
+
+    out = out or sys.stdout
+
+    def say(text: str) -> None:
+        print(text, file=out, flush=True)
+
+    profiles = Profiles(base.resolve(), env_file.resolve())
+    chosen = profiles.all()
+    if only:
+        names = {p.name for p in chosen}
+        missing = [n for n in only if n not in names]
+        if missing:
+            say(f"error: no profile named {', '.join(missing)} in {profiles.base} (have: {', '.join(sorted(names)) or 'none'})")
+            return 2
+        chosen = [p for p in chosen if p.name in only]
+    if not chosen:
+        say(f"error: no llmgateway*.yaml in {profiles.base} (use --base-dir to point at the folder that holds your configs)")
+        return 2
+    sync_proxy_keys()
+    named = [("subscription proxy", subscription_proxy(profiles.base, profiles.env_file, profiles)),
+             ("trace search", search_gateway(profiles.base, profiles.env_file, search_port))]
+    named = [(name, g) for name, g in named if g is not None]
+    helpers = [g for _, g in named]
+    for gateway in helpers:
+        gateway.start()
+    started = []
+    for profile in chosen:
+        if profile.gateway is None:
+            say(f"  {profile.name}: invalid config: {profile.error}")
+            continue
+        other = profiles.conflict(profile)
+        if other:
+            say(f"  {profile.name}: not started, port {profile.port} is also used by {other}")
+            continue
+        profile.gateway.start()  # unlike the tray menu, this does not change what the tray starts next time
+        started.append(profile)
+    if not started:
+        for gateway in helpers:
+            gateway.stop()
+        return 1
+
+    def label(gateway: Gateway) -> str:
+        return LABELS.get(gateway.state(), gateway.state())
+
+    rows = [(p.name, p.gateway, p.gateway.log_path) for p in started]
+    rows += [(name, g, g.log_path) for name, g in named]
+    say(f"llmgateway: {len(started)} profile(s) from {profiles.base}. Ctrl+C stops everything.")
+    for name, gateway, log in rows:
+        say(f"  {name:<20} {gateway.url:<24} log: {log}")
+    stop = stop or threading.Event()
+    last: dict[str, str] = {}
+    try:
+        while not stop.wait(2.0):
+            for gateway in [p.gateway for p in started] + helpers:
+                gateway.watch()
+            for name, gateway, log in rows:
+                state = label(gateway)
+                if last.get(name) != state:
+                    last[name] = state
+                    say(f"  {time.strftime('%H:%M:%S')} {name}: {state}" + (f" (see {log})" if gateway.state() == "crashed" else ""))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        say("stopping...")
+        for profile in started:
+            profile.gateway.stop()
+        for gateway in helpers:
+            gateway.stop()
+        say("stopped.")
+    return 0
+
+
 def run_tray(base: Path, env_file: Path, search_port: int = 3999) -> int:
     """Run one tray icon that controls every ``llmgateway*.yaml`` profile in ``base`` and their trace search."""
 
@@ -521,12 +612,7 @@ def run_tray(base: Path, env_file: Path, search_port: int = 3999) -> int:
 
     profiles = Profiles(base.resolve(), env_file.resolve())
     search = search_gateway(profiles.base, profiles.env_file, search_port)
-    # A single-user proxy has no virtual-key database, so its master key must match
-    # the gateway key exactly. Keep all aliases synchronized for tray children.
-    gateway_key = os.environ.get("LLMGATEWAY_API_KEY", "")
-    if gateway_key:
-        os.environ["LITELLM_PROXY_API_KEY"] = gateway_key
-        os.environ["LITELLM_MASTER_KEY"] = gateway_key
+    sync_proxy_keys()
     proxy = subscription_proxy(profiles.base, profiles.env_file, profiles)
     images = {state: make_image(color) for state, color in COLORS.items()}
     done = threading.Event()

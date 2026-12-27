@@ -33,7 +33,8 @@ def offline_client(tmp: Path):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as d:
         if "--real" in sys.argv:
-            client = build_client("llmgateway.yaml")  # also loads .env
+            config = "llmgateway.yaml" if Path("llmgateway.yaml").exists() else "llmgateway.example.yaml"
+            client = build_client(config)  # also loads .env
             model = os.environ.get("MODEL", "gpt-4o-mini")
         else:
             client, model = offline_client(Path(d))
