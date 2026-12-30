@@ -107,7 +107,7 @@ Pass `show_content=True` to also print the request messages and response text (o
 prompts can be sensitive). In YAML: `print_cost: content`.
 `WandbTraceSink` logs the same metadata (cost, tokens, latency, route; never prompt/response text) to
 W&B; set `WANDB_API_KEY`, or `WANDB_MODE=offline`. In YAML: `trace: {print_cost: true, wandb: true}`.
-Run files are written to `.llmgateway/wandb` by default; override with `WandbTraceSink(dir=...)`, YAML `wandb: {dir: ...}`, or `WANDB_DIR`.
+Run files are written to `gateway-data/wandb` by default; override with `WandbTraceSink(dir=...)`, YAML `wandb: {dir: ...}`, or `WANDB_DIR`.
 
 **Tag and name each call.** Per-call tags go in every trace. In Weave they are call attributes you can filter
 on, and the `name` tag replaces the default call name `llmgateway.call`:
@@ -194,7 +194,7 @@ uv run llmgateway project "compiling LLM" --url http://127.0.0.1:4001   # via th
 ```
 
 Scopes: `--scope global` (default) is one user-level setting, `~/.config/llmgateway/project.json`, shared by
-every gateway and directory. `--scope local` writes `.llmgateway/project.json` in the current directory and
+every gateway and directory. `--scope local` writes `gateway-data/project.json` in the current directory and
 overrides global for a gateway started from that directory; `--reset --scope local` falls back to global.
 `uv run llmgateway project` prints the active project, and each scope's value on stderr.
 
@@ -237,7 +237,7 @@ Per call, a model named `sub/anthropic/<model>` always goes through the subscrip
 `LITELLM_PROXY_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN`; URL from `LITELLM_PROXY_URL`, default
 `http://localhost:4000`), with no API key or `subscription:` config required. If nothing answers at a
 local URL, the proxy is **started automatically** (needs `llmgateway[proxy]`; `LITELLM_MASTER_KEY`, or
-else `LITELLM_PROXY_API_KEY`, is its master key; log in `.llmgateway/proxy.log`) and stopped when your
+else `LITELLM_PROXY_API_KEY`, is its master key; log in `gateway-data/proxy.log`) and stopped when your
 Python process exits. Remote URLs are never auto-started:
 
 ```python
@@ -477,7 +477,7 @@ uv run --extra server llmgateway run --base-dir ~/llmgateway   # Linux or macOS;
 
 The script calls `llmgateway run --base-dir DIR [--profile NAME ...] [--search-port N]`, which works on any system:
 each profile is set up exactly as the tray and the services set it up (its own state folder, `profile` tag,
-`.llmgateway/profiles/<name>/server.log`), crashed ones are restarted, and their state is printed as it
+`gateway-data/profiles/<name>/server.log`), crashed ones are restarted, and their state is printed as it
 changes. A profile whose port is already taken, for example by an installed tray or service, is reported as
 "port in use by another program" and the others still start. To run a single config without any of this:
 `uv run llmgateway serve --config llmgateway.yaml`.
@@ -502,7 +502,7 @@ own `server.port`. The tray runs each profile as a hidden `serve` process:
 - Right-click → a profile → **Start / Stop / Restart**, its **Trace project**, **Open log**, **Open config**,
   **Open state folder**. **Start all / Stop all** act on every profile. A profile you stop stays stopped
   the next time the tray starts; **Quit** stops them all but restores them at the next start.
-- **Independent traces.** Each profile runs in `.llmgateway\profiles\<name>\`, so relative paths in its
+- **Independent traces.** Each profile runs in `gateway-data\profiles\<name>\`, so relative paths in its
   config (JSONL traces, response cache, W&B files) and its log (`server.log`) never mix with another
   profile's. Picking a trace project in one profile's menu moves only that profile. A profile with no
   pick of its own follows `llmgateway project` (user-wide), then its config's `trace.weave.project`.
@@ -510,11 +510,14 @@ own `server.port`. The tray runs each profile as a hidden `serve` process:
   (`--search-port N` on `tray` / `service install`; `0` turns it off): <http://127.0.0.1:3999/traces>.
   It searches every profile's traces at once and stays up even when no gateway runs. Click the icon (or
   **Open trace search**) to open it; its own menu entry starts, stops and restarts it and opens
-  `.llmgateway\search\search.log`. Every request is tagged `profile=<name>`; use the **Profile** box (or
+  `gateway-data\search\search.log`. Every request is tagged `profile=<name>`; use the **Profile** box (or
   `llmgateway traces --profile NAME`) to narrow it down. It needs `WANDB_API_KEY` in the folder's `.env`
   (or `wandb login`). Run it without the tray with `llmgateway search --base-dir C:\trace --port 3999`.
   The list loads without prompts and responses (Codex sends ~1.5 MB of history per request); each
   request's content loads as you scroll to it, and search words are matched by Weave itself.
+- **Older installs.** `gateway-data` was called `.llmgateway` before 2026-12-30. A folder that only has the old
+  one keeps using it, and old `.llmgateway/<x>` paths in a profile's config still work. To switch, quit the
+  tray, rename the folder, and install again if the app itself is inside it.
 - New, edited and deleted YAML files are picked up while the tray runs. An edit to a running profile
   applies on **Restart**.
 

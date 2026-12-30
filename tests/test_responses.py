@@ -280,8 +280,8 @@ def test_search_service_covers_every_profile(tmp_path):
 
     (tmp_path / "llmgateway.yaml").write_text("trace:\n  weave:\n    project: pa\n", encoding="utf-8")
     (tmp_path / "llmgateway2.yaml").write_text("trace:\n  weave:\n    project: pb\n", encoding="utf-8")
-    (tmp_path / ".llmgateway").mkdir()
-    (tmp_path / ".llmgateway" / "tray.json").write_text(
+    (tmp_path / "gateway-data").mkdir()
+    (tmp_path / "gateway-data" / "tray.json").write_text(
         '{"profiles": {"llmgateway2": {"project": "picked"}}, "recent": ["old"]}', encoding="utf-8")
     opened = []
 

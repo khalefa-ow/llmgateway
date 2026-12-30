@@ -15,17 +15,17 @@ client:
 
 cache:                        # response cache; stores model outputs on disk
   enabled: true               # keep off for data that must not persist (e.g. sealed test sets)
-  path: .llmgateway/responses.sqlite   # relative = current dir; ~/ = home dir
+  path: gateway-data/responses.sqlite   # relative = current dir; ~/ = home dir
   ttl_seconds: null
   scope: model                # offer: exact route+provider | model: survives route changes
 
 trace:                        # metadata-only traces (no prompts or responses unless print_cost: content)
   enabled: true               # master switch: false turns every sink below off, nothing is recorded
-  path: .llmgateway/traces.jsonl
+  path: gateway-data/traces.jsonl
   keep_in_memory: true
   run_id: null                # null = generate
   print_cost: content           # true: cost per call to stderr; "content": also request and response text
-  wandb: true                # true, or {project: llmgateway, entity: null, run_name: null, dir: .llmgateway}; needs WANDB_API_KEY
+  wandb: true                # true, or {project: llmgateway, entity: null, run_name: null, dir: gateway-data}; needs WANDB_API_KEY
                               # logs metadata only (cost, tokens, latency, model); never prompts or responses
   weave:
     project: llmgateway # W&B Weave project name

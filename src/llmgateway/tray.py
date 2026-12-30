@@ -1,9 +1,9 @@
 """One system tray icon that runs every gateway profile in a folder and controls each one.
 
 A profile is one ``llmgateway*.yaml`` file in the base folder. Each runs as its own hidden ``serve`` child
-whose working directory is the profile's state folder, ``.llmgateway/profiles/<name>/``: its files (JSONL and
+whose working directory is the profile's state folder, ``gateway-data/profiles/<name>/``: its files (JSONL and
 SQLite traces, response cache, W&B files, the local trace-project file) land directly there, because a
-configured ``.llmgateway/<x>`` path means ``<that folder>/<x>`` in a profile (see ``config.state_path``), and its log
+configured ``gateway-data/<x>`` path means ``<that folder>/<x>`` in a profile (see ``config.state_path``), and its log
 is ``server.log`` there. So profiles never share traces, cache or trace project.
 
 Every request a profile serves is tagged ``profile=<name>``. The tray also runs ``llmgateway search`` on
@@ -26,10 +26,12 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
+from llmgateway.folders import STATE_DIR, state_folder
+
 MAX_RESTARTS = 5
 STABLE_SECONDS = 60  # a server that stayed up this long resets the failure count
 MAX_RECENT = 8
-STATE_FILE = "tray.json"  # in <base>/.llmgateway: recent projects and per-profile settings
+STATE_FILE = "tray.json"  # in <base>/gateway-data: recent projects and per-profile settings
 PROFILE_ENV = "LLMGATEWAY_PROFILE"  # set on each `serve` child: its profile name, used as a trace tag
 STATE_ENV = "LLMGATEWAY_TRAY_STATE"  # set on each `serve` child: the shared tray.json
 FOLDER_ENV = "LLMGATEWAY_STATE_DIR"  # set on each `serve` child: its own folder (see config.state_path)
@@ -161,7 +163,7 @@ class Gateway:
 
 
 class TrayState:
-    """``<base>/.llmgateway/tray.json``: recently used trace projects, and per profile whether it should
+    """``<base>/gateway-data/tray.json``: recently used trace projects, and per profile whether it should
     run and which project it traces to. Running gateways read it (see ``STATE_ENV``) so the trace search
     covers every profile's project."""
 
@@ -219,7 +221,7 @@ class TraceProject:
 
     def __init__(self, config: Path | None, workdir: Path, state: TrayState | None = None,
                  state_dir: Path | None = None) -> None:
-        from llmgateway.config import DEFAULT_LOCAL_PROJECT_FILE, DEFAULT_PROJECT_FILE, load_config, state_path
+        from llmgateway.config import DEFAULT_PROJECT_FILE, LOCAL_PROJECT_NAME, load_config, state_path
 
         try:
             cfg = load_config(config) if config and config.is_file() else {}
@@ -227,13 +229,14 @@ class TraceProject:
             cfg = {}
         trace = cfg.get("trace") or {}
         self.files = {}
-        scopes = {"local": state_path(trace.get("local_project_file") or DEFAULT_LOCAL_PROJECT_FILE, state_dir),
+        local = Path(STATE_DIR) if state_dir else state_folder(workdir)  # state_path puts it in state_dir
+        scopes = {"local": state_path(trace.get("local_project_file") or local / LOCAL_PROJECT_NAME, state_dir),
                   "global": Path(trace.get("project_file") or DEFAULT_PROJECT_FILE).expanduser()}
         for scope, path in scopes.items():
             self.files[scope] = path if path.is_absolute() else workdir / path  # the gateway runs in workdir
         weave = trace.get("weave")
         self.default = (weave.get("project") if isinstance(weave, dict) else None) or "llmgateway"
-        self.state = state or TrayState(workdir / ".llmgateway" / STATE_FILE)
+        self.state = state or TrayState(state_folder(workdir) / STATE_FILE)
 
     def saved(self, scope: str) -> str | None:
         try:
@@ -291,7 +294,7 @@ class Profile:
     def __init__(self, path: Path, base: Path, env_file: Path, state: TrayState) -> None:
         self.path, self.base, self.env_file, self.state = path, base, env_file, state
         self.name = path.stem
-        self.dir = base / ".llmgateway" / "profiles" / self.name
+        self.dir = state_folder(base) / "profiles" / self.name
         self.gateway: Gateway | None = None
         self.error: str | None = None
         self.mtime: int | None = None
@@ -344,7 +347,7 @@ class Profiles:
 
     def __init__(self, base: Path, env_file: Path) -> None:
         self.base, self.env_file = base, env_file
-        self.state = TrayState(base / ".llmgateway" / STATE_FILE)
+        self.state = TrayState(state_folder(base) / STATE_FILE)
         self.items: dict[Path, Profile] = {}
         self.lock = threading.RLock()
         self.discover()
@@ -486,7 +489,7 @@ def search_gateway(base: Path, env_file: Path, port: int) -> Gateway | None:
 
     if not port:
         return None
-    folder = base / ".llmgateway" / "search"
+    folder = state_folder(base) / "search"
     cmd = serve_command(port, "127.0.0.1", None, str(env_file), base, command="search")
     return Gateway(cmd, folder, f"http://127.0.0.1:{port}", folder / "search.log")
 
@@ -504,8 +507,8 @@ def subscription_proxy(base: Path, env_file: Path, profiles: Profiles) -> Gatewa
         if enabled:
             from llmgateway.service import proxy_command
 
-            folder = base / ".llmgateway" / "proxy"
-            config = base / ".llmgateway" / "litellm_proxy.yaml"
+            folder = state_folder(base) / "proxy"
+            config = state_folder(base) / "litellm_proxy.yaml"
             cmd = proxy_command(base, env_file, config)
             return Gateway(cmd, folder, "http://127.0.0.1:4000", folder / "proxy.log",
                            parent_pid=False)

@@ -115,7 +115,7 @@ policy_file: policy.yaml
 
 trace:
   enabled: true
-  path: .llmgateway/traces.jsonl   # this profile's folder: .llmgateway/profiles/<profile>/
+  path: gateway-data/traces.jsonl   # this profile's folder: gateway-data/profiles/<profile>/
   print_cost: true
   # wandb: true                    # needs WANDB_API_KEY in .env
 EOF
@@ -158,4 +158,4 @@ echo "  trace search:  http://127.0.0.1:3999"
 echo "  status:        llmgateway service status"
 echo "  after editing a profile or .env:  llmgateway service restart"
 echo "  after adding or removing a profile, or changing its port:  llmgateway service install --base-dir $CONFIG_DIR"
-echo "  logs:          $CONFIG_DIR/.llmgateway/profiles/<profile>/server.log"
+echo "  logs:          $CONFIG_DIR/gateway-data/profiles/<profile>/server.log"

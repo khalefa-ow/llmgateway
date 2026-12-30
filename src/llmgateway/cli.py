@@ -128,7 +128,7 @@ def main(argv: list[str] | None = None) -> int:
     proxy = sub.add_parser("proxy", help="run the bundled LiteLLM proxy for Claude/Codex subscriptions")
     proxy.add_argument("--host", default="127.0.0.1")
     proxy.add_argument("--port", type=int, default=4000)
-    proxy.add_argument("--config", default=".llmgateway/litellm_proxy.yaml", help="where to write the proxy config")
+    proxy.add_argument("--config", help="where to write the proxy config (default: gateway-data/litellm_proxy.yaml)")
     proxy.add_argument("--write-config-only", action="store_true", help="write the config and exit")
     proxy.add_argument("--env-file", default=".env", help="loaded if present; never overrides the environment")
     proxy_server = sub.add_parser("proxy-server", help=argparse.SUPPRESS)
@@ -391,9 +391,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "trace-last":
         from llmgateway.config import load_config
+        from llmgateway.folders import state_folder
 
         config = load_config(args.config) if args.config else {}
-        path = Path((config.get("trace") or {}).get("path", ".llmgateway/traces.jsonl")).expanduser()
+        path = Path((config.get("trace") or {}).get("path") or state_folder() / "traces.jsonl").expanduser()
         if not path.is_file():
             print(f"trace file not found: {path}", file=sys.stderr)
             return 1

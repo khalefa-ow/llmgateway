@@ -15,6 +15,7 @@ old/
 
 .weave/
 .llmgateway*/
+gateway-data/
 
 # Local configs, copied from the *.example.yaml files
 /llmgateway*.yaml

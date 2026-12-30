@@ -811,7 +811,7 @@ def test_tray_trace_project_is_per_profile(tmp_path):
                       "  weave:\n    project: base\n", encoding="utf-8")
     state = TrayState(tmp_path / "tray.json")
     one, two = (TraceProject(config, tmp_path / name, state) for name in ("one", "two"))
-    assert one.files["local"] == tmp_path / "one" / ".llmgateway" / "project.json"  # in the profile's folder
+    assert one.files["local"] == tmp_path / "one" / "gateway-data" / "project.json"  # in the profile's folder
     assert one.effective() == ("base", "default")
 
     assert one.switch("  team   evals ") == "team evals"  # normalized, saved for this profile only
@@ -859,9 +859,9 @@ def test_tray_profiles_are_independent(tmp_path, monkeypatch):
     assert any("llmgateway-bad" in p for p in problems) and any("port 4001" in p for p in problems)
     assert len(spawned) == 2  # llmgateway and llmgateway2; llmgateway3 clashes with llmgateway
     dirs = {env["LLMGATEWAY_PROFILE"]: cwd for _, cwd, env in spawned}
-    assert dirs == {"llmgateway": tmp_path / ".llmgateway" / "profiles" / "llmgateway",
-                    "llmgateway2": tmp_path / ".llmgateway" / "profiles" / "llmgateway2"}
-    assert all(env["LLMGATEWAY_TRAY_STATE"] == str(tmp_path / ".llmgateway" / "tray.json")
+    assert dirs == {"llmgateway": tmp_path / "gateway-data" / "profiles" / "llmgateway",
+                    "llmgateway2": tmp_path / "gateway-data" / "profiles" / "llmgateway2"}
+    assert all(env["LLMGATEWAY_TRAY_STATE"] == str(tmp_path / "gateway-data" / "tray.json")
                for _, _, env in spawned)
     cmd = spawned[1][0]
     assert cmd[cmd.index("--port") + 1] == "4002" and cmd[cmd.index("--config") + 1].endswith("llmgateway2.yaml")
@@ -902,20 +902,42 @@ def test_service_tray_command(tmp_path):
     search = service.serve_command(3999, "127.0.0.1", None, ".env", tmp_path, command="search")
     assert search[-9:] == ["search", "--port", "3999", "--host", "127.0.0.1", "--base-dir",
                            str(tmp_path.resolve()), "--env-file", str((tmp_path / ".env").resolve())]
-    assert service.pid_path(tmp_path) == tmp_path / ".llmgateway" / "tray.pid"
+    assert service.pid_path(tmp_path) == tmp_path / "gateway-data" / "tray.pid"
     assert service.run_value_name(tmp_path) == f"llmgateway ({tmp_path.resolve().name})"
+
+
+def test_older_state_folder_is_used_until_it_is_renamed(tmp_path, monkeypatch):
+    from llmgateway import service
+    from llmgateway.config import project_files
+    from llmgateway.folders import state_folder
+    from llmgateway.tray import Profiles, TraceProject
+
+    assert state_folder(tmp_path) == tmp_path / "gateway-data"
+    old = tmp_path / ".llmgateway"
+    old.mkdir()
+    (tmp_path / "llmgateway.yaml").write_text("server:\n  port: 4001\n", encoding="utf-8")
+    assert service.pid_path(tmp_path) == old / "tray.pid"
+    assert Profiles(tmp_path, tmp_path / ".env").all()[0].dir == old / "profiles" / "llmgateway"
+    assert TraceProject(None, tmp_path).files["local"] == old / "project.json"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("LLMGATEWAY_STATE_DIR", raising=False)
+    assert Path(project_files({})["local"]) == Path(".llmgateway/project.json")
+    old.rename(tmp_path / "gateway-data")
+    assert service.pid_path(tmp_path) == tmp_path / "gateway-data" / "tray.pid"
+    assert Path(project_files({})["local"]) == Path("gateway-data/project.json")
 
 
 def test_profile_files_sit_directly_in_its_folder(tmp_path, monkeypatch):
     from llmgateway.config import state_path
     from llmgateway.search import local_databases
 
-    folder = tmp_path / ".llmgateway" / "profiles" / "work"
+    folder = tmp_path / "gateway-data" / "profiles" / "work"
     monkeypatch.delenv("LLMGATEWAY_STATE_DIR", raising=False)
-    assert state_path(".llmgateway/traces.sqlite") == Path(".llmgateway/traces.sqlite")  # not in a profile
+    assert state_path("gateway-data/traces.sqlite") == Path("gateway-data/traces.sqlite")  # not in a profile
     monkeypatch.setenv("LLMGATEWAY_STATE_DIR", str(folder))
-    assert state_path(".llmgateway/traces.sqlite") == folder / "traces.sqlite"
-    assert state_path(".llmgateway") == folder
+    assert state_path("gateway-data/traces.sqlite") == folder / "traces.sqlite"
+    assert state_path("gateway-data") == folder
+    assert state_path(".llmgateway/traces.sqlite") == folder / "traces.sqlite"  # the older name in a config
     assert state_path("other/x.db") == Path("other/x.db")
     assert state_path(tmp_path / "abs.db") == tmp_path / "abs.db"
 
@@ -934,7 +956,7 @@ def test_linux_service_units_match_the_tray(tmp_path):
     assert sorted(units) == ["llmgateway-llmgateway-work.service", "llmgateway-llmgateway1.service",
                              "llmgateway-search.service"]
     text, folder = units["llmgateway-llmgateway1.service"]
-    state = tmp_path.resolve() / ".llmgateway"
+    state = tmp_path.resolve() / "gateway-data"
     assert folder == state / "profiles" / "llmgateway1"
     assert f"WorkingDirectory={folder}" in text and f"StandardOutput=append:{folder / 'server.log'}" in text
     q = service._quote
@@ -985,7 +1007,7 @@ def test_run_foreground_starts_profiles_and_stops_them(tmp_path, monkeypatch):
     stopped = {url for kind, url in events if kind == "stop"}
     assert started == stopped == {"http://127.0.0.1:4601", "http://127.0.0.1:4602", "http://127.0.0.1:3998"}
     assert "Ctrl+C stops everything" in out.getvalue() and "server.log" in out.getvalue()
-    state = json.loads((tmp_path / ".llmgateway" / "tray.json").read_text()) if (tmp_path / ".llmgateway" / "tray.json").exists() else {}
+    state = json.loads((tmp_path / "gateway-data" / "tray.json").read_text()) if (tmp_path / "gateway-data" / "tray.json").exists() else {}
     assert all(p.get("autostart", True) for p in state.get("profiles", {}).values())  # the tray's choices untouched
 
     events.clear()

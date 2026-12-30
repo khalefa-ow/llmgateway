@@ -2,7 +2,7 @@
 
 Serves the same page and API as a gateway's ``/traces`` (``/``, ``/traces``, ``/v1/admin/traces``,
 ``/v1/admin/project``) but needs no gateway running. It searches every W&B/Weave project the tray's profiles
-trace to (``<base>/.llmgateway/tray.json``), the projects named in the profiles' configs, and every project of
+trace to (``<base>/gateway-data/tray.json``), the projects named in the profiles' configs, and every project of
 the W&B entity. Like the gateways it needs no key from this machine; other machines send
 ``Authorization: Bearer $LLMGATEWAY_API_KEY``.
 """
@@ -14,6 +14,8 @@ import secrets
 import threading
 from pathlib import Path
 from typing import Any
+
+from llmgateway.folders import state_folder
 
 DEFAULT_PORT = 3999
 log = logging.getLogger("llmgateway.search")
@@ -59,7 +61,7 @@ def known_projects(base: Path) -> "tuple[list[str], list[str], str | None]":
         elif weave:
             projects.append("llmgateway")
     try:
-        state = json.loads((base / ".llmgateway" / STATE_FILE).read_text(encoding="utf-8"))
+        state = json.loads((state_folder(base) / STATE_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         state = {}
     state = state if isinstance(state, dict) else {}
@@ -76,8 +78,8 @@ def known_projects(base: Path) -> "tuple[list[str], list[str], str | None]":
 def local_databases(base: Path) -> dict[str, Path]:
     """Discover the gateway database and each tray profile's database under the base directory."""
 
-    paths = [base / ".llmgateway" / "traces.sqlite"]
-    paths += list((base / ".llmgateway" / "profiles").glob("*/traces.sqlite"))
+    paths = [state_folder(base) / "traces.sqlite"]
+    paths += list((state_folder(base) / "profiles").glob("*/traces.sqlite"))
     result = {}
     for path in paths:
         if path.is_file():

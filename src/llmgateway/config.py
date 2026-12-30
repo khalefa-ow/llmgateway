@@ -15,6 +15,7 @@ import yaml
 from llmgateway.cache import ResponseCache
 from llmgateway.catalog import JsonFetcher
 from llmgateway.client import LiteLLMTransport, LLMClient, SubscriptionProxy, split_subscription_providers
+from llmgateway.folders import LEGACY_STATE_DIR, STATE_DIR, state_folder
 from llmgateway.selector import RouteSelector, SelectionPolicy
 from llmgateway.tracing import JsonlTraceSink, PrintTraceSink, SQLiteTraceSink, Tracer, WandbTraceSink, WeaveTraceSink
 
@@ -29,19 +30,20 @@ _FROZENSET_KEYS = {"excluded_quantizations", "allowed_variants", "excluded_provi
 DEFAULT_PROJECT_FILE = os.environ.get("LLMGATEWAY_PROJECT_FILE") or (
     str(Path(os.environ["APPDATA"]) / "llmgateway" / "project.json") if os.name == "nt" and os.environ.get("APPDATA")
     else "~/.config/llmgateway/project.json")
-DEFAULT_LOCAL_PROJECT_FILE = ".llmgateway/project.json"  # relative to the gateway's working directory
+LOCAL_PROJECT_NAME = "project.json"  # in the state folder of the gateway's working directory
 
 
 STATE_DIR_ENV = "LLMGATEWAY_STATE_DIR"  # set by the tray on each profile: that profile's own folder
 
 
 def state_path(path: str | Path, state_dir: str | Path | None = None) -> Path:
-    """Where a configured path lives. In a tray profile, ``.llmgateway/<x>`` means ``<profile folder>/<x>``,
-    so each profile keeps its files directly in its own folder; other paths are unchanged."""
+    """Where a configured path lives. In a tray profile, ``gateway-data/<x>`` (or the older ``.llmgateway/<x>``)
+    means ``<profile folder>/<x>``, so each profile keeps its files directly in its own folder; other paths
+    are unchanged."""
 
     target = Path(path).expanduser()
     state_dir = state_dir or os.environ.get(STATE_DIR_ENV)
-    if state_dir and not target.is_absolute() and target.parts[:1] == (".llmgateway",):
+    if state_dir and not target.is_absolute() and target.parts[:1] in ((STATE_DIR,), (LEGACY_STATE_DIR,)):
         return Path(state_dir, *target.parts[1:])
     return target
 
@@ -50,7 +52,7 @@ def project_files(trace_cfg: dict[str, Any]) -> dict[str, str]:
     """Scope -> file, highest precedence first."""
 
     return {
-        "local": str(state_path(trace_cfg.get("local_project_file") or DEFAULT_LOCAL_PROJECT_FILE)),
+        "local": str(state_path(trace_cfg.get("local_project_file") or state_folder() / LOCAL_PROJECT_NAME)),
         "global": trace_cfg.get("project_file") or DEFAULT_PROJECT_FILE,
     }
 
@@ -180,7 +182,7 @@ def build_client(
         else:
             sqlite_cfg = dict(sqlite_cfg)
         _reject_unknown("trace.sqlite", sqlite_cfg, {"path", "content"})
-        sinks.append(SQLiteTraceSink(state_path(sqlite_cfg.get("path", ".llmgateway/traces.sqlite")),
+        sinks.append(SQLiteTraceSink(state_path(sqlite_cfg.get("path") or state_folder() / "traces.sqlite"),
                                      content=sqlite_cfg.get("content", True)))
     print_cfg = trace_cfg.get("print_cost") if enabled else None
     if print_cfg:
@@ -190,7 +192,7 @@ def build_client(
         wandb_cfg = {} if wandb_cfg is True else dict(wandb_cfg)
         _reject_unknown("trace.wandb", wandb_cfg, {"project", "entity", "run_name", "dir"})
         if os.environ.get(STATE_DIR_ENV) and not os.environ.get("WANDB_DIR"):
-            wandb_cfg["dir"] = str(state_path(wandb_cfg.get("dir") or ".llmgateway"))
+            wandb_cfg["dir"] = str(state_path(wandb_cfg.get("dir") or STATE_DIR))
         sinks.append(WandbTraceSink(**wandb_cfg))
     weave_cfg = trace_cfg.get("weave") if enabled else None
     if weave_cfg:

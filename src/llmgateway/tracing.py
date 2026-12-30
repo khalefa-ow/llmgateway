@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from llmgateway.folders import state_folder
+
 
 @dataclass
 class TraceRecord:
@@ -379,8 +381,8 @@ class WandbTraceSink:
 
             # wandb would otherwise auto-init Weave with autopatching on, which records full prompts.
             os.environ.setdefault("WANDB_DISABLE_WEAVE", "true")
-            # Run files go to <dir>/wandb; default .llmgateway/wandb (WANDB_DIR still wins if set).
-            base = Path(dir or os.environ.get("WANDB_DIR") or ".llmgateway").expanduser()
+            # Run files go to <dir>/wandb; default gateway-data/wandb (WANDB_DIR still wins if set).
+            base = Path(dir or os.environ.get("WANDB_DIR") or state_folder()).expanduser()
             base.mkdir(parents=True, exist_ok=True)
             run = wandb.init(project=project, entity=entity, name=run_name, dir=str(base), reinit=True)
         self.run = run
@@ -397,7 +399,7 @@ class WandbTraceSink:
         import wandb
 
         self.run = wandb.init(project=name or project, entity=entity, name=run_name, reinit=True,
-                              dir=str(Path(dir_ or os.environ.get("WANDB_DIR") or ".llmgateway").expanduser()))
+                              dir=str(Path(dir_ or os.environ.get("WANDB_DIR") or state_folder()).expanduser()))
 
     def __call__(self, record: TraceRecord) -> None:
         cost = record.reported_cost if record.reported_cost is not None else record.priced_cost

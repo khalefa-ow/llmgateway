@@ -2,7 +2,7 @@
 
 On Linux ``service install`` writes one unit per ``llmgateway*.yaml`` (``llmgateway-<profile>.service``) plus
 ``llmgateway-search.service``, each set up exactly as the tray sets up its children (state folder, profile tag,
-log in ``.llmgateway/profiles/<name>/server.log``). They start at login, or at boot with ``loginctl enable-linger``.
+log in ``gateway-data/profiles/<name>/server.log``). They start at login, or at boot with ``loginctl enable-linger``.
 
 On Windows a per-user startup entry (HKCU Run key, no Administrator rights needed) starts one tray icon
 (``llmgateway tray``) per folder at logon; the tray runs every ``llmgateway*.yaml`` profile in that folder as a
@@ -15,6 +15,8 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+
+from llmgateway.folders import state_folder
 
 NAME = "llmgateway"
 REGISTRY_KEY = r"Software\llmgateway"
@@ -171,7 +173,7 @@ def linux_units(base_dir: str | Path, env_file: str | Path = ".env",
 
     base = Path(base_dir).resolve()
     env_path = Path(env_file) if Path(env_file).is_absolute() else base / env_file
-    state = base / ".llmgateway"
+    state = state_folder(base)
     units: dict[str, tuple[str, Path]] = {}
     ports: dict[int, str] = {}
     for path in profile_files(base):
@@ -250,7 +252,7 @@ def windows_command_line(cmd: list[str]) -> str:
 
 
 def pid_path(workdir: Path) -> Path:
-    return workdir / ".llmgateway" / "tray.pid"
+    return state_folder(workdir) / "tray.pid"
 
 
 def _pid_alive(pid: int) -> bool:
@@ -283,7 +285,7 @@ def _legacy_cleanup(workdir: Path) -> None:
     import re
     import winreg
 
-    for pid_file in (workdir / ".llmgateway").glob("tray-*.pid"):
+    for pid_file in state_folder(workdir).glob("tray-*.pid"):
         try:
             pid = int(pid_file.read_text().strip())
             if _pid_alive(pid):

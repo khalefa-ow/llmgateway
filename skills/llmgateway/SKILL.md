@@ -145,7 +145,7 @@ server: {host: 127.0.0.1, port: 4001}   # gateway only
 policy:
   providers: [sub/openai, openai, openrouter]   # which routes this profile may use, in order
   require_credentials: true                     # skip paid routes whose key is missing
-trace: {enabled: true, path: .llmgateway/traces.jsonl}
+trace: {enabled: true, path: gateway-data/traces.jsonl}
 cache: {enabled: false}                         # response cache stores outputs on disk; off for sensitive data
 ```
 
@@ -165,7 +165,7 @@ restart the gateway (tray **Restart**, or `llmgateway service restart`).
 | 403 `does not allow ...` | `policy.providers` lacks that provider (`anthropic`, `sub/anthropic`, `openai`, `groq`, ...) |
 | 401 `Invalid gateway key` | Caller is on another machine and sent no or the wrong `LLMGATEWAY_API_KEY` |
 | 404 `{"detail":"Not Found"}` or `Not found` | Wrong path (e.g. `/v1/chat/completions`, or `/v1` added to an Anthropic base URL), or an old gateway build |
-| 502 | Every route failed; the gateway log has the provider error: `.llmgateway/profiles/<profile>/server.log` |
+| 502 | Every route failed; the gateway log has the provider error: `gateway-data/profiles/<profile>/server.log` |
 | Slow first audio call | Local Whisper downloading and loading the model size |
 
 ## Ports

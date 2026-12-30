@@ -7,7 +7,7 @@
 #   .\windows\run.ps1 -Profiles llmgateway1    # only some profiles (several: -Profiles a,b)
 #   .\windows\run.ps1 -Tray                    # the tray icon instead of this window
 #
-# Each profile logs to <BaseDir>\.llmgateway\profiles\<profile>\server.log. A profile whose port is already
+# Each profile logs to <BaseDir>\gateway-data\profiles\<profile>\server.log. A profile whose port is already
 # taken (for example by the installed tray) is reported as "port in use by another program".
 param(
     [string]$BaseDir = ".",
