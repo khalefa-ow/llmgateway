@@ -1,4 +1,4 @@
-# llmgateway
+# LLMSwitchboard
 
 > Python library and local HTTP gateway that calls any LLM through its cheapest available route (OpenRouter endpoints, direct OpenAI / Anthropic / DeepSeek and other LiteLLM providers, or Claude and ChatGPT/Codex subscriptions), with fallback, metadata tracing (JSONL, SQLite, W&B, Weave), trace search and an opt-in response cache. It serves Codex CLI on `/v1/responses`, Claude Code on `/v1/messages`, and audio (speech to text, text to speech) on `/v1/audio/*`. On Windows a tray app runs several gateway profiles at once; on Linux each profile is a systemd user service.
 
@@ -8,7 +8,7 @@ Key facts:
 - Credentials come only from environment variables or `.env` (see [Keys](#keys-the-env-file)); YAML configs that contain credentials are refused.
 - Model names: `claude-sonnet-4.5`, `anthropic/claude-sonnet-4.5` and dated ids share a canonical key. `model@fp8` pins a quantization. `sub/openai/<model>` and `sub/anthropic/<model>` pin a subscription.
 - `policy.providers` decides which routes a profile may use (`sub/openai`, `sub/anthropic`, `sub`, `openrouter`, `openai`, `anthropic`, `deepseek`, ...). Subscription entries are tried first at $0, and paid providers are fallbacks. Claude Code requests are refused (403) unless the profile allows that kind of login.
-- Callers on 127.0.0.1 need no key. Remote callers send `Authorization: Bearer $LLMGATEWAY_API_KEY`, or `x-llmgateway-key` for Claude Code.
+- Callers on 127.0.0.1 need no key. Remote callers send `Authorization: Bearer $LLMSWITCHBOARD_API_KEY`, or `x-llmswitchboard-key` for Claude Code.
 - Traces store metadata (route, tokens, cost, latency, status, prompt hash); prompt and response text only when content tracing is enabled.
 
 ## Addresses and ports
@@ -18,8 +18,8 @@ All services listen on `127.0.0.1` (this machine only) unless told otherwise.
 | Service | Default address | Set with |
 | --- | --- | --- |
 | Gateway (`serve`) | `http://127.0.0.1:4001` | `--host`, `--port`, or `server: {host, port}` in the profile YAML |
-| Profiles (Windows tray, Linux systemd services) | each profile's own port, e.g. `llmgateway1.yaml` on 4001, `llmgateway2.yaml` on 4002 | `server.port` in each `llmgateway*.yaml`; two profiles cannot share a port |
-| Trace search (`search`, started by the tray or `llmgateway-search.service`) | `http://127.0.0.1:3999` | `--port` on `search`, `--search-port` on `tray` / `service` |
+| Profiles (Windows tray, Linux systemd services) | each profile's own port, e.g. `llmswitchboard1.yaml` on 4001, `llmswitchboard2.yaml` on 4002 | `server.port` in each `llmswitchboard*.yaml`; two profiles cannot share a port |
+| Trace search (`search`, started by the tray or `llmswitchboard-search.service`) | `http://127.0.0.1:3999` | `--port` on `search`, `--search-port` on `tray` / `service` |
 | LiteLLM proxy (`proxy`, Claude subscription) | `http://127.0.0.1:4000` | `--host`, `--port`, or `LITELLM_PROXY_URL` for clients |
 
 Client base URLs:
@@ -29,7 +29,7 @@ Client base URLs:
 - Trace search in a browser: `http://127.0.0.1:3999`, or `/traces` on any gateway port.
 - CLI shortcuts: `--port 4002` means `--url http://127.0.0.1:4002` for `traces` and `project`.
 
-`--host 0.0.0.0` accepts other machines (and reaches a WSL gateway from Windows). The gateway then refuses to start without `LLMGATEWAY_API_KEY`, and remote callers must send that key.
+`--host 0.0.0.0` accepts other machines (and reaches a WSL gateway from Windows). The gateway then refuses to start without `LLMSWITCHBOARD_API_KEY`, and remote callers must send that key.
 
 ## Keys: the `.env` file
 
@@ -38,23 +38,23 @@ Every profile in a folder shares that folder's `.env` (`--env-file`, default `.e
 - One `NAME=value` per line; `#` starts a comment; quotes around the value are stripped. Each entry must be on its own line: a missing line break glues the next entry onto the previous value and corrupts it.
 - Variables already set in the environment win over the file, and within the file the **first** line for a name wins; later repeats are ignored. Keep each name once.
 - A UTF-8 byte-order mark (Notepad, Windows PowerShell) is ignored.
-- After editing it, restart the profiles (tray **Restart**, or `llmgateway service restart`).
+- After editing it, restart the profiles (tray **Restart**, or `llmswitchboard service restart`).
 
 | Name | Used for |
 | --- | --- |
-| `LLMGATEWAY_API_KEY` | The gateway key that callers from other machines send. A profile with a non-local `host` refuses to start without it. The tray also gives it to the LiteLLM proxy as `LITELLM_PROXY_API_KEY` and `LITELLM_MASTER_KEY`. |
+| `LLMSWITCHBOARD_API_KEY` | The gateway key that callers from other machines send. A profile with a non-local `host` refuses to start without it. The tray also gives it to the LiteLLM proxy as `LITELLM_PROXY_API_KEY` and `LITELLM_MASTER_KEY`. |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, ... | Paid provider routes (and audio models); with `require_credentials`, routes without a key are skipped. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | Claude subscription calls through the LiteLLM proxy (`sub/anthropic/...`); from `claude setup-token`. |
-| `LITELLM_PROXY_API_KEY`, `LITELLM_MASTER_KEY`, `LITELLM_PROXY_URL` | The bundled LiteLLM proxy (port 4000). Under the tray both keys are set to `LLMGATEWAY_API_KEY`. |
+| `LITELLM_PROXY_API_KEY`, `LITELLM_MASTER_KEY`, `LITELLM_PROXY_URL` | The bundled LiteLLM proxy (port 4000). Under the tray both keys are set to `LLMSWITCHBOARD_API_KEY`. |
 | `WANDB_API_KEY` | W&B and Weave traces, and Weave trace search. Not needed for local traces. |
-| `LLMGATEWAY_ANTHROPIC_URL` | Where `/v1/messages` forwards (default `https://api.anthropic.com`). |
-| `LLMGATEWAY_WHISPER_DEVICE`, `LLMGATEWAY_WHISPER_COMPUTE`, `LLMGATEWAY_WHISPER_DIR` | Local Whisper device, precision and download folder. |
+| `LLMSWITCHBOARD_ANTHROPIC_URL` | Where `/v1/messages` forwards (default `https://api.anthropic.com`). |
+| `LLMSWITCHBOARD_WHISPER_DEVICE`, `LLMSWITCHBOARD_WHISPER_COMPUTE`, `LLMSWITCHBOARD_WHISPER_DIR` | Local Whisper device, precision and download folder. |
 
 The ChatGPT/Codex subscription (`sub/openai/...`) needs no key here: LiteLLM keeps that login in `~/.config/litellm/chatgpt/auth.json`.
 
 ## Use it from an application
 
-Run a gateway (`llmgateway serve`, or a tray profile), then call it over HTTP from any language. From this machine no key is needed; from another machine add `Authorization: Bearer $LLMGATEWAY_API_KEY`.
+Run a gateway (`llmswitchboard serve`, or a tray profile), then call it over HTTP from any language. From this machine no key is needed; from another machine add `Authorization: Bearer $LLMSWITCHBOARD_API_KEY`.
 
 ### OpenAI Responses API: any model, cheapest route (`POST /v1/responses`)
 
@@ -94,7 +94,7 @@ msg = claude.messages.create(model="claude-sonnet-4-5", max_tokens=200,
                              extra_headers={"X-Trace-Name": "my-app"})
 ```
 
-The request goes to Anthropic unchanged with the caller's own key (or subscription OAuth token) and is traced. The profile's `policy.providers` must allow it: `anthropic` for API keys, `sub/anthropic` for subscriptions, else 403. From another machine send the gateway key as `x-llmgateway-key`.
+The request goes to Anthropic unchanged with the caller's own key (or subscription OAuth token) and is traced. The profile's `policy.providers` must allow it: `anthropic` for API keys, `sub/anthropic` for subscriptions, else 403. From another machine send the gateway key as `x-llmswitchboard-key`.
 
 ### Audio: speech to text and text to speech (`POST /v1/audio/transcriptions`, `POST /v1/audio/speech`)
 
@@ -119,7 +119,7 @@ curl -s http://127.0.0.1:4001/v1/audio/speech -H "Content-Type: application/json
 
 - Models are LiteLLM ids: `whisper-1`, `gpt-4o-transcribe`, `gpt-4o-mini-transcribe`, `tts-1`, `tts-1-hd`, `gpt-4o-mini-tts` (OpenAI), or `<provider>/<model>` such as `groq/whisper-large-v3`. The model you name is the one called: no cheapest-route ranking or fallback.
 - Needs the provider's API key on the gateway (`OPENAI_API_KEY`, `GROQ_API_KEY`, ...) and the provider in the profile's `policy.providers` (else 403). Subscriptions (`sub/...`) do not cover audio.
-- **Local Whisper**: `local/whisper-<size>` (`tiny`, `base`, `small`, `medium`, `large-v3`, `turbo`, `distil-large-v3`, and the `.en` variants) transcribes on the gateway's own machine with faster-whisper (`uv sync --extra whisper`; included in the Windows exe). Free, offline, no key, allowed by every profile; transcription only. Each size downloads once from Hugging Face (tiny ~75 MB, small ~0.5 GB, large-v3 ~3 GB) and stays loaded; the first call is slower. Tune with `LLMGATEWAY_WHISPER_DEVICE` (`auto`, `cpu`, `cuda`), `LLMGATEWAY_WHISPER_COMPUTE` (`auto`, `int8`, `float16`) and `LLMGATEWAY_WHISPER_DIR` (download folder).
+- **Local Whisper**: `local/whisper-<size>` (`tiny`, `base`, `small`, `medium`, `large-v3`, `turbo`, `distil-large-v3`, and the `.en` variants) transcribes on the gateway's own machine with faster-whisper (`uv sync --extra whisper`; included in the Windows exe). Free, offline, no key, allowed by every profile; transcription only. Each size downloads once from Hugging Face (tiny ~75 MB, small ~0.5 GB, large-v3 ~3 GB) and stays loaded; the first call is slower. Tune with `LLMSWITCHBOARD_WHISPER_DEVICE` (`auto`, `cpu`, `cuda`), `LLMSWITCHBOARD_WHISPER_COMPUTE` (`auto`, `int8`, `float16`) and `LLMSWITCHBOARD_WHISPER_DIR` (download folder).
 - Transcription: multipart `file` (max 25 MB) and `model`; optional `language`, `prompt`, `temperature`, `timestamp_granularities[]`, `response_format` = `json` (default), `text`, `srt`, `vtt`, `verbose_json`.
 - Speech: JSON `model`, `input`, `voice`; optional `response_format` = `mp3` (default), `opus`, `aac`, `flac`, `wav`, `pcm`, plus `speed` and `instructions`. The reply body is the audio.
 - Each call is traced (`api` tag `audio.transcriptions` or `audio.speech`, the cost LiteLLM reports, and with content tracing the transcript or the spoken text). Audio bytes are never stored.
@@ -128,9 +128,9 @@ curl -s http://127.0.0.1:4001/v1/audio/speech -H "Content-Type: application/json
 ### Python, in-process (no server)
 
 ```python
-from llmgateway import build_client
+from llmswitchboard import build_client
 
-client = build_client("llmgateway.yaml")   # loads .env; credentials come from the environment
+client = build_client("llmswitchboard.yaml")   # loads .env; credentials come from the environment
 result = client.complete("deepseek-chat", [{"role": "user", "content": "Hello"}],
                          temperature=0, tags={"name": "my-app"})
 print(result.content, result.offer.label, result.priced_cost)
@@ -145,47 +145,47 @@ print(result.content, result.offer.label, result.priced_cost)
 
 ## Docs
 
-- [Skill for other codebases](skills/llmgateway/SKILL.md): what a coding agent needs to call llmgateway from another project. Install it with `/plugin install llmgateway --marketplace khalefa-ow/llmgateway` (manifests in `.claude-plugin/`), or copy `skills/llmgateway/` into a project's `.claude/skills/`.
+- [Skill for other codebases](skills/llmswitchboard/SKILL.md): what a coding agent needs to call LLMSwitchboard from another project. Install it with `/plugin install llmswitchboard --marketplace khalefa-ow/llmswitchboard` (manifests in `.claude-plugin/`), or copy `skills/llmswitchboard/` into a project's `.claude/skills/`.
 - [README](README.md): install, price quotes, Python API, YAML config, routing policy, tracing, trace search, subscriptions, Codex CLI and Claude Code setup
-- [Example config](llmgateway.example.yaml): every config section with comments; copy it to `llmgateway.yaml`
+- [Example config](llmswitchboard.example.yaml): every config section with comments; copy it to `llmswitchboard.yaml`
 - [Routing policy](policy.example.yaml): the default provider and quantization policy (copy to `policy.yaml` to change it)
-- Your own configs: copy `llmgateway.example.yaml` to `llmgateway.yaml` (and `policy.example.yaml` to `policy.yaml`); git ignores the copies
+- Your own configs: copy `llmswitchboard.example.yaml` to `llmswitchboard.yaml` (and `policy.example.yaml` to `policy.yaml`); git ignores the copies
 
 ## Code
 
-- [client.py](src/llmgateway/client.py): `LLMClient.complete`, route ranking, fallback across attempts, cache and tracing per request
-- [selector.py](src/llmgateway/selector.py): `RouteSelector` and `SelectionPolicy` (provider, quantization, variant and credential filters)
-- [catalog.py](src/llmgateway/catalog.py): price sources (OpenRouter, LiteLLM price table, static prices) and the 24 h catalog cache
-- [names.py](src/llmgateway/names.py): model name normalization and canonical keys
-- [config.py](src/llmgateway/config.py): YAML loading, `build_client`, state paths (`LLMGATEWAY_STATE_DIR`)
-- [responses.py](src/llmgateway/responses.py): FastAPI gateway app: `/v1/responses`, `/v1/messages`, `/v1/audio/*`, `/v1/models`, admin and trace endpoints
-- [messages.py](src/llmgateway/messages.py): Anthropic Messages pass-through for Claude Code: header forwarding, SSE assembly, usage, per-profile policy check
-- [audio.py](src/llmgateway/audio.py): `/v1/audio/transcriptions` and `/v1/audio/speech` through LiteLLM, and local Whisper (faster-whisper): provider check, transports, decoding, subtitles, cost
-- [tracing.py](src/llmgateway/tracing.py): `Tracer`, `TraceRecord`, `RequestSpan` and the JSONL, SQLite, print, W&B and Weave sinks
-- [traceview.py](src/llmgateway/traceview.py): trace readers (local SQLite and Weave) and the HTML trace view
-- [search.py](src/llmgateway/search.py): trace search service (port 3999) over every profile's local traces, with Weave as a fallback
-- [tray.py](src/llmgateway/tray.py): Windows tray that runs one `serve` child per `llmgateway*.yaml` in a base folder
-- [proxy.py](src/llmgateway/proxy.py): bundled LiteLLM proxy for the Claude subscription
-- [cache.py](src/llmgateway/cache.py): SQLite response cache
-- [cli.py](src/llmgateway/cli.py): `llmgateway` command: `quote`, `serve`, `run`, `tray`, `service`, `search`, `traces`, `trace-last`, `project`, `proxy`
+- [client.py](src/llmswitchboard/client.py): `LLMClient.complete`, route ranking, fallback across attempts, cache and tracing per request
+- [selector.py](src/llmswitchboard/selector.py): `RouteSelector` and `SelectionPolicy` (provider, quantization, variant and credential filters)
+- [catalog.py](src/llmswitchboard/catalog.py): price sources (OpenRouter, LiteLLM price table, static prices) and the 24 h catalog cache
+- [names.py](src/llmswitchboard/names.py): model name normalization and canonical keys
+- [config.py](src/llmswitchboard/config.py): YAML loading, `build_client`, state paths (`LLMSWITCHBOARD_STATE_DIR`)
+- [responses.py](src/llmswitchboard/responses.py): FastAPI gateway app: `/v1/responses`, `/v1/messages`, `/v1/audio/*`, `/v1/models`, admin and trace endpoints
+- [messages.py](src/llmswitchboard/messages.py): Anthropic Messages pass-through for Claude Code: header forwarding, SSE assembly, usage, per-profile policy check
+- [audio.py](src/llmswitchboard/audio.py): `/v1/audio/transcriptions` and `/v1/audio/speech` through LiteLLM, and local Whisper (faster-whisper): provider check, transports, decoding, subtitles, cost
+- [tracing.py](src/llmswitchboard/tracing.py): `Tracer`, `TraceRecord`, `RequestSpan` and the JSONL, SQLite, print, W&B and Weave sinks
+- [traceview.py](src/llmswitchboard/traceview.py): trace readers (local SQLite and Weave) and the HTML trace view
+- [search.py](src/llmswitchboard/search.py): trace search service (port 3999) over every profile's local traces, with Weave as a fallback
+- [tray.py](src/llmswitchboard/tray.py): Windows tray that runs one `serve` child per `llmswitchboard*.yaml` in a base folder
+- [proxy.py](src/llmswitchboard/proxy.py): bundled LiteLLM proxy for the Claude subscription
+- [cache.py](src/llmswitchboard/cache.py): SQLite response cache
+- [cli.py](src/llmswitchboard/cli.py): `llmswitchboard` command: `quote`, `serve`, `run`, `tray`, `service`, `search`, `traces`, `trace-last`, `project`, `proxy`
 
 ## Run without installing
 
-- `llmgateway run --base-dir DIR [--profile NAME ...] [--search-port N]`: every profile in DIR plus trace search, in the foreground, set up like the tray; Ctrl+C stops all. Nothing is installed.
-- [windows/run.ps1](windows/run.ps1) (`-BaseDir`, `-Profiles`, `-Tray`) runs it from a repository checkout through `uv run`, which only adds missing packages; elsewhere use `uv run --extra server llmgateway run --base-dir DIR`.
-- One config only: `uv run llmgateway serve --config llmgateway.yaml`.
+- `llmswitchboard run --base-dir DIR [--profile NAME ...] [--search-port N]`: every profile in DIR plus trace search, in the foreground, set up like the tray; Ctrl+C stops all. Nothing is installed.
+- [windows/run.ps1](windows/run.ps1) (`-BaseDir`, `-Profiles`, `-Tray`) runs it from a repository checkout through `uv run`, which only adds missing packages; elsewhere use `uv run --extra server llmswitchboard run --base-dir DIR`.
+- One config only: `uv run llmswitchboard serve --config llmswitchboard.yaml`.
 
 ## Windows
 
-- [build.ps1](windows/build.ps1): PyInstaller build of `llmgateway.exe`
+- [build.ps1](windows/build.ps1): PyInstaller build of `llmswitchboard.exe`
 - [install.ps1](windows/install.ps1): installs the exe, profiles folder and auto-start entry
 
 ## Linux
 
-- [install.sh](linux/install.sh): installs the app with `uv` (locked versions, no root) and runs every `llmgateway*.yaml` profile as a systemd user service (`llmgateway-<profile>.service`) plus `llmgateway-search.service` on 3999. `--config-dir`, `--extras`, `--linger`, `--no-service`, `--uninstall`.
-- [service.py](src/llmgateway/service.py): `llmgateway service install|uninstall|start|stop|restart|status|print`: systemd units on Linux, the tray's startup entry on Windows.
+- [install.sh](linux/install.sh): installs the app with `uv` (locked versions, no root) and runs every `llmswitchboard*.yaml` profile as a systemd user service (`llmswitchboard-<profile>.service`) plus `llmswitchboard-search.service` on 3999. `--config-dir`, `--extras`, `--linger`, `--no-service`, `--uninstall`.
+- [service.py](src/llmswitchboard/service.py): `llmswitchboard service install|uninstall|start|stop|restart|status|print`: systemd units on Linux, the tray's startup entry on Windows.
 
 ## Optional
 
 - [Examples](examples/): `try_all.py`, `tracing.py`, `codex.py`, `anthropic.py`
-- [Tests](tests/): `test_llmgateway.py` (library, config, tray) and `test_responses.py` (gateway endpoints)
+- [Tests](tests/): `test_llmswitchboard.py` (library, config, tray) and `test_responses.py` (gateway endpoints)

@@ -1,11 +1,11 @@
 """Run every gateway profile of a folder in the background: a tray icon on Windows, systemd user units on Linux.
 
-On Linux ``service install`` writes one unit per ``llmgateway*.yaml`` (``llmgateway-<profile>.service``) plus
-``llmgateway-search.service``, each set up exactly as the tray sets up its children (state folder, profile tag,
+On Linux ``service install`` writes one unit per ``llmswitchboard*.yaml`` (``llmswitchboard-<profile>.service``) plus
+``llmswitchboard-search.service``, each set up exactly as the tray sets up its children (state folder, profile tag,
 log in ``gateway-data/profiles/<name>/server.log``). They start at login, or at boot with ``loginctl enable-linger``.
 
 On Windows a per-user startup entry (HKCU Run key, no Administrator rights needed) starts one tray icon
-(``llmgateway tray``) per folder at logon; the tray runs every ``llmgateway*.yaml`` profile in that folder as a
+(``llmswitchboard tray``) per folder at logon; the tray runs every ``llmswitchboard*.yaml`` profile in that folder as a
 hidden ``serve`` child, restarts crashed ones, and gives start / stop / restart / log controls per profile.
 """
 
@@ -16,10 +16,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-from llmgateway.folders import state_folder
+from llmswitchboard import legacy
+from llmswitchboard.folders import state_folder
 
-NAME = "llmgateway"
-REGISTRY_KEY = r"Software\llmgateway"
+NAME = "llmswitchboard"
+REGISTRY_KEY = r"Software\llmswitchboard"
 
 
 def remembered_config_dir() -> Path | None:
@@ -27,15 +28,18 @@ def remembered_config_dir() -> Path | None:
 
     if os.name != "nt":
         return None
-    try:
-        import winreg
+    import winreg
 
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REGISTRY_KEY) as key:
-            value, _ = winreg.QueryValueEx(key, "ConfigDir")
-        path = Path(str(value)).expanduser()
-        return path if path.is_dir() else None
-    except (FileNotFoundError, OSError, ValueError):
-        return None
+    for name in (REGISTRY_KEY, legacy.REGISTRY_KEY):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, name) as key:
+                value, _ = winreg.QueryValueEx(key, "ConfigDir")
+            path = Path(str(value)).expanduser()
+            if path.is_dir():
+                return path
+        except (OSError, ValueError):
+            continue
+    return None
 
 
 def remember_config_dir(path: str | Path) -> None:
@@ -82,12 +86,12 @@ def serve_command(port: int, host: str, config: str | None, env_file: str | None
     def absolute(path: str) -> str:
         return str((base / path).resolve()) if not Path(path).is_absolute() else str(Path(path).resolve())
 
-    # A frozen PyInstaller executable cannot interpret ``-m llmgateway.cli``.
+    # A frozen PyInstaller executable cannot interpret ``-m llmswitchboard.cli``.
     # Reuse the same executable for the tray and its hidden serve child.
     if getattr(sys, "frozen", False):
         cmd = [sys.executable, command]
     else:
-        cmd = [console_python(), "-m", "llmgateway.cli", command]
+        cmd = [console_python(), "-m", "llmswitchboard.cli", command]
     cmd += ["--port", str(port), "--host", host]
     if command == "search":
         return [*cmd, "--base-dir", str(base), *(["--env-file", absolute(env_file)] if env_file else [])]
@@ -109,7 +113,7 @@ def tray_command(base_dir: str | Path, env_file: str = ".env", search_port: int 
     if getattr(sys, "frozen", False):
         cmd = [sys.executable, "tray"]
     else:
-        cmd = [gui_python(), "-m", "llmgateway.cli", "tray"]
+        cmd = [gui_python(), "-m", "llmswitchboard.cli", "tray"]
     return [*cmd, "--base-dir", str(base), "--env-file", str(env.resolve()), "--search-port", str(search_port)]
 
 
@@ -125,7 +129,7 @@ def proxy_command(base_dir: str | Path, env_file: str | Path, config: str | Path
     if getattr(sys, "frozen", False):
         cmd = [sys.executable, "proxy"]
     else:
-        cmd = [console_python(), "-m", "llmgateway.cli", "proxy"]
+        cmd = [console_python(), "-m", "llmswitchboard.cli", "proxy"]
     return [*cmd, "--host", "127.0.0.1", "--port", str(port),
             "--config", str(cfg), "--env-file", str(env.resolve())]
 
@@ -135,7 +139,7 @@ def _quote(value: str) -> str:
 
 
 def systemd_unit(cmd: list[str], workdir: Path, env: dict[str, str] | None = None,
-                 description: str = "llmgateway", log: Path | None = None) -> str:
+                 description: str = "llmswitchboard", log: Path | None = None) -> str:
     lines = [f"Environment={_quote(f'{k}={v}')}" for k, v in (env or {}).items()]
     if log is not None:  # same place as on Windows, so "where is the log" has one answer
         lines += [f"StandardOutput=append:{log}", "StandardError=inherit"]
@@ -151,7 +155,7 @@ def unit_dir() -> Path:
 
 def unit_path() -> Path:
     """The single-gateway unit older versions installed; replaced by one unit per profile."""
-    return unit_dir() / f"{NAME}.service"
+    return unit_dir() / f"{legacy.NAME}.service"
 
 
 def _unit_name(profile: str) -> str:
@@ -162,14 +166,14 @@ def _unit_name(profile: str) -> str:
 def linux_units(base_dir: str | Path, env_file: str | Path = ".env",
                 search_port: int = 3999) -> dict[str, tuple[str, Path]]:
     """systemd user units for a folder, the Linux counterpart of the Windows tray: one per
-    ``llmgateway*.yaml`` profile, with the same state folder, environment and log as the tray gives it,
-    plus ``llmgateway-search`` (trace search for every profile). Maps unit name to (text, folder to create).
+    ``llmswitchboard*.yaml`` profile, with the same state folder, environment and log as the tray gives it,
+    plus ``llmswitchboard-search`` (trace search for every profile). Maps unit name to (text, folder to create).
 
     Raises ValueError for an unreadable profile or two profiles on one port.
     """
 
-    from llmgateway.config import load_config
-    from llmgateway.tray import FOLDER_ENV, PROFILE_ENV, STATE_ENV, STATE_FILE, profile_files
+    from llmswitchboard.config import load_config
+    from llmswitchboard.tray import FOLDER_ENV, PROFILE_ENV, STATE_ENV, STATE_FILE, profile_files
 
     base = Path(base_dir).resolve()
     env_path = Path(env_file) if Path(env_file).is_absolute() else base / env_file
@@ -188,19 +192,19 @@ def linux_units(base_dir: str | Path, env_file: str | Path = ".env",
         folder = state / "profiles" / path.stem
         env = {PROFILE_ENV: path.stem, STATE_ENV: str(state / STATE_FILE), FOLDER_ENV: str(folder)}
         cmd = serve_command(port, host, str(path), str(env_path), folder)
-        units[_unit_name(path.stem)] = (systemd_unit(cmd, folder, env, f"llmgateway profile {path.stem} (port {port})",
+        units[_unit_name(path.stem)] = (systemd_unit(cmd, folder, env, f"llmswitchboard profile {path.stem} (port {port})",
                                                      folder / "server.log"), folder)
     if units and search_port:
         folder = state / "search"
         cmd = serve_command(search_port, "127.0.0.1", None, str(env_path), base, command="search")
-        units[f"{NAME}-search.service"] = (systemd_unit(cmd, base, None, f"llmgateway trace search (port {search_port})",
+        units[f"{NAME}-search.service"] = (systemd_unit(cmd, base, None, f"llmswitchboard trace search (port {search_port})",
                                                         folder / "search.log"), folder)
     return units
 
 
 def installed_units() -> list[str]:
     folder = unit_dir()
-    return sorted(p.name for p in folder.glob(f"{NAME}-*.service")) if folder.is_dir() else []
+    return sorted(p.name for name in (NAME, legacy.NAME) for p in folder.glob(f"{name}-*.service")) if folder.is_dir() else []
 
 
 def manage_linux(action: str, units: dict[str, tuple[str, Path]]) -> int:
@@ -226,7 +230,7 @@ def manage_linux(action: str, units: dict[str, tuple[str, Path]]) -> int:
         return _run([*systemctl, "enable", *units]) or _run([*systemctl, "restart", *units])
     names = installed_units() + ([unit_path().name] if unit_path().is_file() else [])
     if not names:
-        print("not installed (run: llmgateway service install --base-dir <folder>)")
+        print("not installed (run: llmswitchboard service install --base-dir <folder>)")
         return 3 if action == "status" else 0
     if action == "uninstall":
         _run([*systemctl, "disable", "--now", *names])
@@ -256,11 +260,12 @@ def pid_path(workdir: Path) -> Path:
 
 
 def _pid_alive(pid: int) -> bool:
-    """True when ``pid`` is a running llmgateway tray (python, or the frozen llmgateway.exe)."""
+    """True when ``pid`` is a running llmswitchboard tray (python, or the frozen llmswitchboard.exe)."""
 
     listing = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
-                             capture_output=True, text=True).stdout.lower()
-    return "python" in listing or "llmgateway" in listing
+                             capture_output=True, text=True,
+                             creationflags=subprocess.CREATE_NO_WINDOW).stdout.lower()  # type: ignore[attr-defined]
+    return any(name in listing for name in ("python", NAME, legacy.NAME))
 
 
 def _tray_pid(workdir: Path) -> int | None:
@@ -273,14 +278,15 @@ def _tray_pid(workdir: Path) -> int | None:
     return pid if _pid_alive(pid) else None
 
 
-def run_value_name(workdir: Path) -> str:
+def run_value_name(workdir: Path, name: str = NAME) -> str:
     """The startup entry's name: one per base folder."""
 
-    return f"{NAME} ({workdir.resolve().name or workdir.resolve()})"
+    return f"{name} ({workdir.resolve().name or workdir.resolve()})"
 
 
 def _legacy_cleanup(workdir: Path) -> None:
-    """Remove what older versions installed: one tray and startup entry per port (``llmgateway-4001``)."""
+    """Remove what older versions installed: one tray and startup entry per port (``llmgateway-4001``),
+    and the folder's startup entry under the old project name."""
 
     import re
     import winreg
@@ -304,7 +310,10 @@ def _legacy_cleanup(workdir: Path) -> None:
                     break
                 i += 1
             for name in names:
-                if re.fullmatch(rf"{NAME}-\d+", name):
+                if name == run_value_name(workdir, legacy.NAME):
+                    winreg.DeleteValue(key, name)
+                    print(f"removed old startup entry {name}")
+                elif re.fullmatch(rf"{legacy.NAME}-\d+", name):
                     value = winreg.QueryValueEx(key, name)[0]
                     if str(workdir.resolve()).lower() in str(value).lower():
                         winreg.DeleteValue(key, name)

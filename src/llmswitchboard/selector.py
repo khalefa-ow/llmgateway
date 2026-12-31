@@ -6,14 +6,14 @@ import os
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
-from llmgateway.catalog import (
+from llmswitchboard.catalog import (
     JsonFetcher,
     LiteLLMPriceSource,
     Offer,
     OpenRouterSource,
     PriceSource,
 )
-from llmgateway.names import parse_query
+from llmswitchboard.names import parse_query
 
 DEFAULT_PROVIDERS = ("openrouter", "openai", "anthropic", "deepseek")
 # Low-bit quantizations change model behavior; exclude unless explicitly allowed.

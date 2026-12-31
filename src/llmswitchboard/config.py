@@ -1,4 +1,4 @@
-"""YAML configuration for llmgateway.
+"""YAML configuration for llmswitchboard.
 
 The file holds settings only. Credentials are never read from YAML: providers use their
 standard environment variables (e.g. OPENROUTER_API_KEY).
@@ -12,12 +12,13 @@ from typing import Any
 
 import yaml
 
-from llmgateway.cache import ResponseCache
-from llmgateway.catalog import JsonFetcher
-from llmgateway.client import LiteLLMTransport, LLMClient, SubscriptionProxy, split_subscription_providers
-from llmgateway.folders import LEGACY_STATE_DIR, STATE_DIR, state_folder
-from llmgateway.selector import RouteSelector, SelectionPolicy
-from llmgateway.tracing import JsonlTraceSink, PrintTraceSink, SQLiteTraceSink, Tracer, WandbTraceSink, WeaveTraceSink
+from llmswitchboard.cache import ResponseCache
+from llmswitchboard.catalog import JsonFetcher
+from llmswitchboard.client import LiteLLMTransport, LLMClient, SubscriptionProxy, split_subscription_providers
+from llmswitchboard.folders import LEGACY_STATE_DIR, STATE_DIR, state_folder
+from llmswitchboard.legacy import user_file
+from llmswitchboard.selector import RouteSelector, SelectionPolicy
+from llmswitchboard.tracing import JsonlTraceSink, PrintTraceSink, SQLiteTraceSink, Tracer, WandbTraceSink, WeaveTraceSink
 
 _POLICY_KEYS = {
     "providers", "require_credentials", "excluded_quantizations", "allowed_variants",
@@ -25,15 +26,15 @@ _POLICY_KEYS = {
     "prefer_direct_on_tie", "allow_any_variant",
 }
 _FROZENSET_KEYS = {"excluded_quantizations", "allowed_variants", "excluded_providers"}
-# One user-level file, so `llmgateway project` works from any directory and every gateway shares it.
-# Override with LLMGATEWAY_PROJECT_FILE or `trace.project_file`.
-DEFAULT_PROJECT_FILE = os.environ.get("LLMGATEWAY_PROJECT_FILE") or (
-    str(Path(os.environ["APPDATA"]) / "llmgateway" / "project.json") if os.name == "nt" and os.environ.get("APPDATA")
-    else "~/.config/llmgateway/project.json")
+# One user-level file, so `llmswitchboard project` works from any directory and every gateway shares it.
+# Override with LLMSWITCHBOARD_PROJECT_FILE or `trace.project_file`.
+DEFAULT_PROJECT_FILE = os.environ.get("LLMSWITCHBOARD_PROJECT_FILE") or (
+    str(user_file((Path(os.environ["APPDATA"]) if os.name == "nt" and os.environ.get("APPDATA")
+                   else Path.home() / ".config") / "llmswitchboard" / "project.json")))
 LOCAL_PROJECT_NAME = "project.json"  # in the state folder of the gateway's working directory
 
 
-STATE_DIR_ENV = "LLMGATEWAY_STATE_DIR"  # set by the tray on each profile: that profile's own folder
+STATE_DIR_ENV = "LLMSWITCHBOARD_STATE_DIR"  # set by the tray on each profile: that profile's own folder
 
 
 def state_path(path: str | Path, state_dir: str | Path | None = None) -> Path:
@@ -128,7 +129,7 @@ def build_client(
     """
 
     if env_file is not None:
-        from llmgateway.cli import load_env_file
+        from llmswitchboard.cli import load_env_file
 
         load_env_file(env_file)
 
@@ -205,7 +206,7 @@ def build_client(
         run_id=trace_cfg.get("run_id"),
         project_files=project_files(trace_cfg) if enabled else None,
     )
-    tracer.sync_project()  # a project chosen earlier with `llmgateway project` / the API wins
+    tracer.sync_project()  # a project chosen earlier with `llmswitchboard project` / the API wins
 
     client_cfg = dict(config.get("client") or {})
     _reject_unknown("client", client_cfg, {"max_attempts"})

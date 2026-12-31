@@ -1,7 +1,7 @@
 {
-  "name": "llmgateway",
-  "displayName": "llmgateway",
-  "description": "Teaches coding agents to call LLMs through llmgateway: the HTTP gateway (Responses, Claude Messages, audio, local Whisper) and the Python library, model names, profiles, keys and trace search.",
+  "name": "llmswitchboard",
+  "displayName": "llmswitchboard",
+  "description": "Teaches coding agents to call LLMs through llmswitchboard: the HTTP gateway (Responses, Claude Messages, audio, local Whisper) and the Python library, model names, profiles, keys and trace search.",
   "author": { "name": "khalefa-ow" },
   "repository": "https://github.com/khalefa-ow/llmgateway",
   "keywords": ["llm", "gateway", "routing", "litellm", "tracing", "whisper"]

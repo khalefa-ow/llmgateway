@@ -1,4 +1,4 @@
-"""Render llmgateway traces stored in W&B Weave as one HTML page: request, response, cost, attempts."""
+"""Render llmswitchboard traces stored in W&B Weave as one HTML page: request, response, cost, attempts."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import html
 import json
 from typing import Any
 
-from llmgateway.tracing import format_cost
+from llmswitchboard.tracing import format_cost
 
 
 def _flat(call: Any) -> dict[str, Any]:
@@ -558,7 +558,7 @@ def render(project: str, rows: list[dict]) -> str:
         )
     return (
         "<!doctype html><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-        "<title>llmgateway traces</title><style>"
+        "<title>llmswitchboard traces</title><style>"
         "html{scroll-behavior:smooth;scroll-padding-top:1em}"
         "body{font:14px system-ui;margin:0;display:flex;align-items:flex-start}"
         "nav{position:sticky;top:0;flex:0 0 300px;height:100vh;overflow:auto;box-sizing:border-box;padding:1em;"
@@ -678,7 +678,7 @@ def search(readers: ProjectReaders, query, known: list[str]) -> tuple[str, list[
     import logging
     from concurrent.futures import ThreadPoolExecutor
 
-    from llmgateway.tracing import normalize_project
+    from llmswitchboard.tracing import normalize_project
 
     keep = matcher(query.get("q") or None, query.get("model") or None, query.get("status") or None,
                    query.get("since") or None, float(query["min_cost"]) if query.get("min_cost") else None,
@@ -712,7 +712,7 @@ _CALL_ID = __import__("re").compile(r"[0-9A-Za-z-]{1,64}")
 def detail(readers: ProjectReaders, query) -> str | None:
     """``/v1/admin/trace?project=…&id=…``: one request's content as HTML. Raises ValueError on a bad query."""
 
-    from llmgateway.tracing import normalize_project
+    from llmswitchboard.tracing import normalize_project
 
     project = normalize_project(query.get("project") or "")
     call_id = query.get("id") or ""

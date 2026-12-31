@@ -1,10 +1,10 @@
-"""``llmgateway search``: one trace search page for every gateway profile, independent of the gateways.
+"""``llmswitchboard search``: one trace search page for every gateway profile, independent of the gateways.
 
 Serves the same page and API as a gateway's ``/traces`` (``/``, ``/traces``, ``/v1/admin/traces``,
 ``/v1/admin/project``) but needs no gateway running. It searches every W&B/Weave project the tray's profiles
 trace to (``<base>/gateway-data/tray.json``), the projects named in the profiles' configs, and every project of
 the W&B entity. Like the gateways it needs no key from this machine; other machines send
-``Authorization: Bearer $LLMGATEWAY_API_KEY``.
+``Authorization: Bearer $LLMSWITCHBOARD_API_KEY``.
 """
 
 import asyncio
@@ -15,10 +15,10 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from llmgateway.folders import state_folder
+from llmswitchboard.folders import state_folder
 
 DEFAULT_PORT = 3999
-log = logging.getLogger("llmgateway.search")
+log = logging.getLogger("llmswitchboard.search")
 
 
 def has_wandb_key() -> bool:
@@ -43,8 +43,8 @@ def has_wandb_key() -> bool:
 def known_projects(base: Path) -> "tuple[list[str], list[str], str | None]":
     """(profile names, projects, W&B entity) from the tray state and the profiles' configs in ``base``."""
 
-    from llmgateway.config import load_config
-    from llmgateway.tray import STATE_FILE, profile_files
+    from llmswitchboard.config import load_config
+    from llmswitchboard.tray import STATE_FILE, profile_files
 
     profiles: list[str] = []
     projects: list[str] = []
@@ -96,9 +96,9 @@ def create_search_app(base: Path, key: "str | None", open_client=None):
     from fastapi import FastAPI, Request
     from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-    from llmgateway.responses import is_local
-    from llmgateway.traceview import ProjectReaders, render, search
-    from llmgateway.webui import PAGE
+    from llmswitchboard.responses import is_local
+    from llmswitchboard.traceview import ProjectReaders, render, search
+    from llmswitchboard.webui import PAGE
 
     def error(message: str, status: int):
         return JSONResponse({"error": {"message": message, "type": "search_error"}}, status)
@@ -117,7 +117,7 @@ def create_search_app(base: Path, key: "str | None", open_client=None):
     live: dict[str, Any] = {}
     lock = threading.Lock()
     local = local_databases(base)
-    from llmgateway.traceview import LocalTraceReader, matcher
+    from llmswitchboard.traceview import LocalTraceReader, matcher
     local_readers = {name: LocalTraceReader(path) for name, path in local.items()}
 
     def refresh_local() -> dict[str, Any]:
@@ -194,7 +194,7 @@ def create_search_app(base: Path, key: "str | None", open_client=None):
     @app.get("/v1/admin/trace")
     async def trace_content(request: Request):
         """One request's prompt and response (HTML), loaded by the trace page when it comes into view."""
-        from llmgateway.traceview import detail
+        from llmswitchboard.traceview import detail
 
         project = request.query_params.get("project", "")
         if project in refresh_local():

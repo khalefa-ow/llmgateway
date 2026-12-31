@@ -9,9 +9,9 @@ latency, the cost LiteLLM reports) and, with content tracing on, the transcript 
 The audio itself is never stored.
 
 ``local/whisper-<size>`` (``tiny``, ``base``, ``small``, ``medium``, ``large-v3``, ``turbo``, ...) transcribes
-on this machine with faster-whisper (``llmgateway[whisper]``): free, offline, no key, allowed by every
-policy. Each size is downloaded once (Hugging Face cache, or ``LLMGATEWAY_WHISPER_DIR``) and kept loaded.
-``LLMGATEWAY_WHISPER_DEVICE`` (``auto``, ``cpu``, ``cuda``) and ``LLMGATEWAY_WHISPER_COMPUTE`` (``auto``,
+on this machine with faster-whisper (``llmswitchboard[whisper]``): free, offline, no key, allowed by every
+policy. Each size is downloaded once (Hugging Face cache, or ``LLMSWITCHBOARD_WHISPER_DIR``) and kept loaded.
+``LLMSWITCHBOARD_WHISPER_DEVICE`` (``auto``, ``cpu``, ``cuda``) and ``LLMSWITCHBOARD_WHISPER_COMPUTE`` (``auto``,
 ``int8``, ``float16``, ...) tune it.
 """
 
@@ -23,10 +23,10 @@ import os
 import threading
 from typing import Any
 
-from llmgateway.catalog import Offer
-from llmgateway.client import TransportResult, split_subscription_providers
+from llmswitchboard.catalog import Offer
+from llmswitchboard.client import TransportResult, split_subscription_providers
 
-log = logging.getLogger("llmgateway.audio")
+log = logging.getLogger("llmswitchboard.audio")
 LOCAL = "local"
 LOCAL_PREFIX = "local/whisper-"
 MAX_UPLOAD = 25 * 1024 * 1024  # OpenAI's limit for one transcription upload
@@ -153,7 +153,7 @@ def local_sizes() -> list[str]:
     try:
         from faster_whisper import available_models
     except ImportError as exc:
-        raise AudioError("Local Whisper needs faster-whisper: install llmgateway[whisper]", 501) from exc
+        raise AudioError("Local Whisper needs faster-whisper: install llmswitchboard[whisper]", 501) from exc
     return list(available_models())
 
 
@@ -170,9 +170,9 @@ def local_model(size: str) -> Any:
 
             log.info("loading local Whisper %s (downloaded on first use)", size)
             _local_models[size] = WhisperModel(
-                size, device=os.environ.get("LLMGATEWAY_WHISPER_DEVICE") or "auto",
-                compute_type=os.environ.get("LLMGATEWAY_WHISPER_COMPUTE") or "auto",
-                download_root=os.environ.get("LLMGATEWAY_WHISPER_DIR") or None)
+                size, device=os.environ.get("LLMSWITCHBOARD_WHISPER_DEVICE") or "auto",
+                compute_type=os.environ.get("LLMSWITCHBOARD_WHISPER_COMPUTE") or "auto",
+                download_root=os.environ.get("LLMSWITCHBOARD_WHISPER_DIR") or None)
         return _local_models[size]
 
 

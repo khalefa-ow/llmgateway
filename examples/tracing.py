@@ -1,7 +1,7 @@
 """Record traces from the config file. Run: uv run python examples/tracing.py [--real]
 
 Default is offline (fake prices + transport, no keys): traces go to a JSONL file and the console.
---real  uses llmgateway.yaml (copy llmgateway.example.yaml), so its trace.path / print_cost /
+--real  uses llmswitchboard.yaml (copy llmswitchboard.example.yaml), so its trace.path / print_cost /
         wandb / weave settings apply, and makes two real calls with MODEL from .env.
 Set `trace: {enabled: false}` in the YAML to switch every sink off.
 """
@@ -14,7 +14,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from llmgateway import Offer, RouteSelector, SelectionPolicy, StaticPriceSource, TransportResult, build_client
+from llmswitchboard import Offer, RouteSelector, SelectionPolicy, StaticPriceSource, TransportResult, build_client
 
 ASK = [{"role": "user", "content": "Name one prime number."}]
 
@@ -33,7 +33,7 @@ def offline_client(tmp: Path):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as d:
         if "--real" in sys.argv:
-            config = "llmgateway.yaml" if Path("llmgateway.yaml").exists() else "llmgateway.example.yaml"
+            config = "llmswitchboard.yaml" if Path("llmswitchboard.yaml").exists() else "llmswitchboard.example.yaml"
             client = build_client(config)  # also loads .env
             model = os.environ.get("MODEL", "gpt-4o-mini")
         else:

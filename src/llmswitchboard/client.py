@@ -8,10 +8,10 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
-from llmgateway.cache import ResponseCache, stable_hash
-from llmgateway.catalog import Offer
-from llmgateway.selector import NoOfferError, RankedOffer, RouteSelector
-from llmgateway.tracing import Tracer, TraceRecord
+from llmswitchboard.cache import ResponseCache, stable_hash
+from llmswitchboard.catalog import Offer
+from llmswitchboard.selector import NoOfferError, RankedOffer, RouteSelector
+from llmswitchboard.tracing import Tracer, TraceRecord
 
 Messages = Sequence[dict[str, Any]]
 SUBSCRIPTION_PREFIX = "sub/"  # e.g. sub/anthropic/<model> or sub/openai/<model>
@@ -205,7 +205,7 @@ class LiteLLMTransport:
             subscription = SubscriptionProxy(self.env.get("LITELLM_PROXY_URL") or "http://localhost:4000")
         if subscription is not None and (is_claude_subscription or subscription.applies_to(offer)):
             if is_claude_subscription:  # explicit sub/anthropic model: start the proxy if needed
-                from llmgateway.proxy import ensure_proxy
+                from llmswitchboard.proxy import ensure_proxy
 
                 ensure_proxy(subscription.base_url, self.env)
             sub = subscription.call_kwargs(self.env)
@@ -218,7 +218,7 @@ class LiteLLMTransport:
             # placeholder API key would select API billing instead of the ChatGPT subscription.
             auth = {}
         if "_responses" in kwargs:
-            from llmgateway.responses import request_response
+            from llmswitchboard.responses import request_response
 
             return request_response(
                 litellm.responses, offer, messages, kwargs.pop("_responses"),

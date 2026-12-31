@@ -2219,7 +2219,7 @@ wheels = [
 ]
 
 [[package]]
-name = "llmgateway"
+name = "llmswitchboard"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

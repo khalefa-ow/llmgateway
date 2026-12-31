@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "llmgateway"
+name = "llmswitchboard"
 version = "0.1.0"
 description = "Call any LLM through its cheapest route (OpenRouter or direct providers), with tracing and caching"
 readme = "README.md"
@@ -31,10 +31,10 @@ weave = [
 ]
 
 [project.scripts]
-llmgateway = "llmgateway.cli:main"
+llmswitchboard = "llmswitchboard.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/llmgateway"]
+packages = ["src/llmswitchboard"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

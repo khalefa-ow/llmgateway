@@ -7,12 +7,12 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ConfigDict
 
-from llmgateway.cache import ResponseCache
-from llmgateway.catalog import Offer
-from llmgateway.client import LLMClient
-from llmgateway.responses import create_app
-from llmgateway.selector import RankedOffer
-from llmgateway.tracing import Tracer
+from llmswitchboard.cache import ResponseCache
+from llmswitchboard.catalog import Offer
+from llmswitchboard.client import LLMClient
+from llmswitchboard.responses import create_app
+from llmswitchboard.selector import RankedOffer
+from llmswitchboard.tracing import Tracer
 
 
 class Payload(BaseModel):
@@ -251,12 +251,12 @@ def test_local_callers_need_no_key(tmp_path):
 
 
 def test_profile_tags_requests_and_lists_every_profile(tmp_path, monkeypatch):
-    from llmgateway.traceview import matcher
+    from llmswitchboard.traceview import matcher
 
     state = tmp_path / "tray.json"
     state.write_text('{"recent": ["old"], "profiles": {"a": {"project": "pa"}, "b": {"project": "pb"}}}',
                      encoding="utf-8")
-    monkeypatch.setenv("LLMGATEWAY_TRAY_STATE", str(state))
+    monkeypatch.setenv("LLMSWITCHBOARD_TRAY_STATE", str(state))
     offer = Offer("direct", "openai", "gpt-test", "openai/gpt-test", "test", 1, 2, "TEST_KEY")
     tracer = Tracer(project_files={"local": tmp_path / "l.json"})
     client = LLMClient(selector=SimpleNamespace(rank=lambda model, **kw: [RankedOffer(offer, 0)]), tracer=tracer)
@@ -276,26 +276,26 @@ def test_profile_tags_requests_and_lists_every_profile(tmp_path, monkeypatch):
 def test_search_service_covers_every_profile(tmp_path):
     from datetime import datetime, timedelta
 
-    from llmgateway.search import create_search_app
+    from llmswitchboard.search import create_search_app
 
-    (tmp_path / "llmgateway.yaml").write_text("trace:\n  weave:\n    project: pa\n", encoding="utf-8")
-    (tmp_path / "llmgateway2.yaml").write_text("trace:\n  weave:\n    project: pb\n", encoding="utf-8")
+    (tmp_path / "llmswitchboard.yaml").write_text("trace:\n  weave:\n    project: pa\n", encoding="utf-8")
+    (tmp_path / "llmswitchboard2.yaml").write_text("trace:\n  weave:\n    project: pb\n", encoding="utf-8")
     (tmp_path / "gateway-data").mkdir()
     (tmp_path / "gateway-data" / "tray.json").write_text(
-        '{"profiles": {"llmgateway2": {"project": "picked"}}, "recent": ["old"]}', encoding="utf-8")
+        '{"profiles": {"llmswitchboard2": {"project": "picked"}}, "recent": ["old"]}', encoding="utf-8")
     opened = []
 
     def open_client(project, entity):
         opened.append(project)
-        return FakeWeave(project, [weave_call("a", "hi", "llmgateway"), weave_call("b", "hi", "llmgateway2")])
+        return FakeWeave(project, [weave_call("a", "hi", "llmswitchboard"), weave_call("b", "hi", "llmswitchboard2")])
 
     assert TestClient(create_search_app(tmp_path, None, open_client)).get("/v1/admin/project").status_code == 401
     http = TestClient(create_search_app(tmp_path, "k", open_client), headers={"Authorization": "Bearer k"})
     assert "/v1/admin/traces" in http.get("/traces").text
     listing = http.get("/v1/admin/project").json()
-    assert listing["profiles"] == ["llmgateway", "llmgateway2"]
+    assert listing["profiles"] == ["llmswitchboard", "llmswitchboard2"]
     assert listing["recent"] == ["picked", "pa", "pb", "old"]
-    body = http.get("/v1/admin/traces", params={"profile": "llmgateway2"}).json()
+    body = http.get("/v1/admin/traces", params={"profile": "llmswitchboard2"}).json()
     assert opened == ["picked"] and body["project"] == "*", body
     assert [r["id"] for r in body["traces"]] == ["b"] and body["traces"][0]["project"] == "picked"
     assert http.get("/v1/admin/traces", params={"since": "bogus"}).status_code == 400
@@ -356,7 +356,7 @@ def test_claude_code_messages_pass_through_and_trace(tmp_path):
     app, records = claude_gateway(tmp_path, anthropic_upstream(seen))
     body = {"model": "claude-test", "stream": True, "system": "be brief",
             "messages": [{"role": "user", "content": "hi"}]}
-    headers = {"x-llmgateway-key": "test", "authorization": "Bearer sk-ant-oat-secret",
+    headers = {"x-llmswitchboard-key": "test", "authorization": "Bearer sk-ant-oat-secret",
                "anthropic-version": "2023-06-01", "anthropic-beta": "oauth-2025-04-20",
                "user-agent": "claude-cli/2.1.0 (external, cli)", "x-trace-session": "abc"}
     with TestClient(app) as http:
@@ -367,7 +367,7 @@ def test_claude_code_messages_pass_through_and_trace(tmp_path):
     assert str(sent.url) == "https://api.anthropic.com/v1/messages?beta=true"
     assert sent.headers["authorization"] == "Bearer sk-ant-oat-secret"  # the caller's own login
     assert sent.headers["anthropic-beta"] == "oauth-2025-04-20"
-    assert "x-llmgateway-key" not in sent.headers and "x-trace-session" not in sent.headers
+    assert "x-llmswitchboard-key" not in sent.headers and "x-trace-session" not in sent.headers
     assert json.loads(sent.content) == body
     (record,) = records
     assert record.status == "succeeded" and record.provider == "anthropic"
@@ -381,7 +381,7 @@ def test_claude_code_messages_pass_through_and_trace(tmp_path):
 def test_claude_code_messages_errors_and_relays(tmp_path):
     seen = []
     app, records = claude_gateway(tmp_path, anthropic_upstream(seen, status=401))
-    headers = {"x-llmgateway-key": "test", "x-api-key": "sk-ant-api", "anthropic-version": "2023-06-01"}
+    headers = {"x-llmswitchboard-key": "test", "x-api-key": "sk-ant-api", "anthropic-version": "2023-06-01"}
     body = {"model": "claude-test", "messages": [{"role": "user", "content": "hi"}]}
     with TestClient(app) as http:
         assert http.post("/v1/messages", json=body, headers={"anthropic-version": "1"}).status_code == 401
@@ -398,15 +398,16 @@ def test_claude_code_messages_errors_and_relays(tmp_path):
         assert reply.json()["content"][0]["text"] == "Hi"
         assert records[-1].priced_cost > 0  # x-api-key: API billing
         assert http.post("/v1/messages/count_tokens", json=body, headers=headers).json() == {"input_tokens": 42}
-        assert http.get("/v1/models", headers={"x-llmgateway-key": "test"}).json()["data"] == []  # gateway's own
+        assert http.get("/v1/models", headers={"x-llmswitchboard-key": "test"}).json()["data"] == []  # gateway's own
         http.get("/v1/models", headers=headers)
         assert seen[-1].url.path == "/v1/models"
-        assert http.get("/nothing", headers={"x-llmgateway-key": "test"}).status_code == 404
+        assert http.get("/nothing", headers={"x-llmswitchboard-key": "test"}).status_code == 404
+        assert http.get("/nothing", headers={"x-llmgateway-key": "test"}).status_code == 404  # the old name
     assert len(records) == 1  # relays are not traced
 
 
 def test_anthropic_reply_renders_in_trace_view():
-    from llmgateway.traceview import content_html
+    from llmswitchboard.traceview import content_html
 
     page = content_html({
         "input": [{"role": "system", "content": "be brief"},
@@ -420,8 +421,8 @@ def test_anthropic_reply_renders_in_trace_view():
 
 def test_local_traces_keep_each_request_apart(tmp_path):
     """One gateway process makes many requests; each is its own entry, with its own prompt and reply."""
-    from llmgateway.tracing import SQLiteTraceSink
-    from llmgateway.traceview import LocalTraceReader
+    from llmswitchboard.tracing import SQLiteTraceSink
+    from llmswitchboard.traceview import LocalTraceReader
 
     db = tmp_path / "traces.sqlite"
     priced = Offer("direct", "anthropic", "claude-test", "anthropic/claude-test", "claude-test", 3e-6, 15e-6,
@@ -429,7 +430,7 @@ def test_local_traces_keep_each_request_apart(tmp_path):
     client = LLMClient(selector=SimpleNamespace(rank=lambda model, **kw: [RankedOffer(priced, 0)]),
                        tracer=Tracer(SQLiteTraceSink(db)))
     app = create_app(client, None, "test", upstream_http=anthropic_upstream([], stream=False))
-    headers = {"x-llmgateway-key": "test", "authorization": "Bearer sk-ant-oat", "anthropic-version": "1"}
+    headers = {"x-llmswitchboard-key": "test", "authorization": "Bearer sk-ant-oat", "anthropic-version": "1"}
     claude_code = [{"role": "system", "content": "be brief"},
                    {"role": "user", "content": [{"type": "text", "text": "<system-reminder>skills</system-reminder>"},
                                                 {"type": "text", "text": "hi2"}]},
@@ -449,14 +450,14 @@ def test_local_traces_keep_each_request_apart(tmp_path):
     added = page.split('<details class="request">')[0]
     assert "hi2" in added and "be brief" not in added  # the typed message, not the system prompt
 
-    from llmgateway.traceview import _last_user_text
+    from llmswitchboard.traceview import _last_user_text
     assert _last_user_text(claude_code) == "hi2"
 
 
 def test_local_traces_read_files_written_before_request_ids(tmp_path):
     import sqlite3
 
-    from llmgateway.traceview import LocalTraceReader
+    from llmswitchboard.traceview import LocalTraceReader
 
     db = tmp_path / "old.sqlite"
     with sqlite3.connect(db) as c:
@@ -482,7 +483,7 @@ def test_local_traces_read_files_written_before_request_ids(tmp_path):
 ])
 def test_claude_code_follows_profile_policy(tmp_path, providers, login, allowed):
     seen = []
-    headers = {"x-llmgateway-key": "test", "anthropic-version": "1",
+    headers = {"x-llmswitchboard-key": "test", "anthropic-version": "1",
                **({"authorization": "Bearer sk-ant-oat"} if login == "subscription" else {"x-api-key": "sk-ant-api"})}
     client = LLMClient(selector=SimpleNamespace(rank=lambda model, **kw: [], policy=SimpleNamespace(providers=providers)),
                        tracer=Tracer())
@@ -627,7 +628,7 @@ def test_audio_provider_errors_reach_the_caller(tmp_path, monkeypatch):
     assert [r.status for r in records] == ["failed", "failed"]
 
 def test_local_whisper_transcribes_free_under_any_policy(tmp_path, monkeypatch):
-    from llmgateway import audio
+    from llmswitchboard import audio
 
     seen = []
 
@@ -666,7 +667,7 @@ def test_local_whisper_transcribes_free_under_any_policy(tmp_path, monkeypatch):
 def test_local_whisper_rejects_files_that_are_not_audio(tmp_path, monkeypatch):
     pytest.importorskip("av")
     pytest.importorskip("numpy")
-    from llmgateway import audio
+    from llmswitchboard import audio
 
     monkeypatch.setattr(audio, "local_sizes", lambda: ["tiny"])
     monkeypatch.setattr(audio, "local_model", lambda size: SimpleNamespace())

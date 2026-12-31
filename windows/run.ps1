@@ -1,10 +1,10 @@
-# Run llmgateway straight from this repository, without installing anything: no exe, no startup entry,
-# no registry settings. Every llmgateway*.yaml profile in -BaseDir starts in this window, with trace search
+# Run llmswitchboard straight from this repository, without installing anything: no exe, no startup entry,
+# no registry settings. Every llmswitchboard*.yaml profile in -BaseDir starts in this window, with trace search
 # on port 3999; Ctrl+C stops them all. Dependencies are set up by uv on the first run (it may take a minute).
 #
 #   .\windows\run.ps1                          # profiles in the current folder
 #   .\windows\run.ps1 -BaseDir C:\trace        # profiles in another folder
-#   .\windows\run.ps1 -Profiles llmgateway1    # only some profiles (several: -Profiles a,b)
+#   .\windows\run.ps1 -Profiles llmswitchboard1    # only some profiles (several: -Profiles a,b)
 #   .\windows\run.ps1 -Tray                    # the tray icon instead of this window
 #
 # Each profile logs to <BaseDir>\gateway-data\profiles\<profile>\server.log. A profile whose port is already
@@ -34,5 +34,5 @@ if ($Tray) {
     foreach ($name in $Profiles) { $cmd += @("--profile", $name) }
 }
 # `uv run` adds missing packages but never removes any, so other extras already installed stay.
-& uv run --project $repo @extraArgs llmgateway @cmd
+& uv run --project $repo @extraArgs llmswitchboard @cmd
 exit $LASTEXITCODE

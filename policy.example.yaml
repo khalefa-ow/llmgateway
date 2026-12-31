@@ -1,4 +1,4 @@
-# Default llmgateway routing policy (loaded via `policy_file:` in the main config).
+# Default llmswitchboard routing policy (loaded via `policy_file:` in the main config).
 # Subscription routes are tried first ($0 per call); paid routes are fallbacks, within
 # client.max_attempts. Remove the sub/... entries to never use a subscription.
 

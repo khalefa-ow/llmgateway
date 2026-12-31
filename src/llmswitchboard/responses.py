@@ -11,13 +11,14 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 
-from llmgateway import audio as audio_api
-from llmgateway import messages as messages_api
-from llmgateway.client import LLMClient, TransportResult, parse_subscription
-from llmgateway.selector import NoOfferError
-from llmgateway.webui import PAGE
+from llmswitchboard import audio as audio_api
+from llmswitchboard import legacy
+from llmswitchboard import messages as messages_api
+from llmswitchboard.client import LLMClient, TransportResult, parse_subscription
+from llmswitchboard.selector import NoOfferError
+from llmswitchboard.webui import PAGE
 
-log = logging.getLogger("llmgateway.responses")
+log = logging.getLogger("llmswitchboard.responses")
 
 # Never forward arbitrary client kwargs to LiteLLM (credentials, base URL, etc.).
 TRACE_HEADER = "x-trace-"  # header prefix for per-call trace tags; Starlette lowercases names
@@ -27,7 +28,7 @@ FIELDS = {
     "truncation", "prompt_cache_key", "service_tier",
 }
 TERMINAL = {"response.completed", "response.incomplete", "response.failed"}
-KEY_HEADER = "x-llmgateway-key"
+KEY_HEADER = "x-llmswitchboard-key"
 
 
 def request_response(call, offer, messages, options, publish, transport):
@@ -129,8 +130,8 @@ def create_app(client: LLMClient, models: list[str] | None, key: str | None, loc
         if local_without_key and is_local(request.client.host if request.client else None):
             return await call_next(request)
         # Claude Code's Authorization header carries its own Anthropic login, so it sends the gateway
-        # key as "x-llmgateway-key" (ANTHROPIC_CUSTOM_HEADERS); other clients use Authorization.
-        own = request.headers.get(KEY_HEADER)
+        # key as "x-llmswitchboard-key" (ANTHROPIC_CUSTOM_HEADERS); other clients use Authorization.
+        own = request.headers.get(KEY_HEADER) or request.headers.get(legacy.KEY_HEADER)
         supplied = f"Bearer {own}" if own else request.headers.get("authorization", "")
         if not key or not secrets.compare_digest(supplied.encode(), f"Bearer {key}".encode()):
             return error("Invalid gateway key", 401)
@@ -141,7 +142,7 @@ def create_app(client: LLMClient, models: list[str] | None, key: str | None, loc
         if anthropic_request(request):  # Claude Code asks Anthropic which models it may use
             return await relay(request, "v1/models")
         return {"object": "list", "data": [
-            {"id": model, "object": "model", "created": 0, "owned_by": "llmgateway"}
+            {"id": model, "object": "model", "created": 0, "owned_by": "llmswitchboard"}
             for model in models or []
         ]}
 
@@ -149,7 +150,7 @@ def create_app(client: LLMClient, models: list[str] | None, key: str | None, loc
         return next((s for s in client.tracer.sinks if getattr(s, "client", None) is not None
                      and hasattr(s, "begin_request")), None)
 
-    from llmgateway.traceview import ProjectReaders
+    from llmswitchboard.traceview import ProjectReaders
 
     readers = ProjectReaders(lambda: weave_sink().client)
 
@@ -158,7 +159,7 @@ def create_app(client: LLMClient, models: list[str] | None, key: str | None, loc
         import os
         from pathlib import Path
 
-        path = os.environ.get("LLMGATEWAY_TRAY_STATE")
+        path = os.environ.get("LLMSWITCHBOARD_TRAY_STATE")
         local = client.tracer.project_files.get("local")
         file = Path(path) if path else (local.parent / "tray.json" if local is not None else None)
         try:
@@ -206,13 +207,13 @@ def create_app(client: LLMClient, models: list[str] | None, key: str | None, loc
     async def search_traces(request: Request):
         """Search this gateway's traces: ``q``, ``model``, ``status``, ``since``, ``min_cost``, ``limit``,
         ``scan``; ``format=html`` returns the trace page instead of JSON."""
-        from llmgateway.traceview import render, search as trace_search
+        from llmswitchboard.traceview import render, search as trace_search
 
         q = request.query_params
         sink = weave_sink()
         if sink is None:
             return error("Weave tracing is not enabled on this gateway", 404)
-        client.tracer.sync_project()  # follow a switch made from the tray or `llmgateway project`
+        client.tracer.sync_project()  # follow a switch made from the tray or `llmswitchboard project`
         active = client.tracer.project or sink._default[0]
         try:
             project, rows = await asyncio.to_thread(
@@ -227,7 +228,7 @@ def create_app(client: LLMClient, models: list[str] | None, key: str | None, loc
     @app.get("/v1/admin/trace")
     async def trace_content(request: Request):
         """One request's prompt and response (HTML), loaded by the trace page when it comes into view."""
-        from llmgateway.traceview import detail
+        from llmswitchboard.traceview import detail
 
         try:
             page = await asyncio.to_thread(detail, readers, request.query_params)

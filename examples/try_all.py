@@ -1,10 +1,10 @@
-"""Try every llmgateway feature. Run: uv run python examples/try_all.py [--live] [--online]
+"""Try every llmswitchboard feature. Run: uv run python examples/try_all.py [--live] [--online]
 
 Default is fully offline (fake prices + fake transport, no keys, no network):
   1. route ranking   2. fallback on error   3. response cache   4. tracing   5. YAML config
 --online  also fetches real OpenRouter/LiteLLM prices and quotes a model.
 --live    also makes one real (tiny) call; needs a provider key. The client is built from
-          llmgateway.yaml, so its trace file and wandb settings apply.
+          llmswitchboard.yaml, so its trace file and wandb settings apply.
 """
 
 from __future__ import annotations
@@ -14,12 +14,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-from llmgateway import (
+from llmswitchboard import (
     JsonlTraceSink, PrintTraceSink, LLMClient, Offer, ResponseCache, RouteSelector, SelectionPolicy,
     StaticPriceSource, TransportResult, Tracer, build_client,
 )
 
-from llmgateway.cli import load_env_file
+from llmswitchboard.cli import load_env_file
 
 MSG = [{"role": "user", "content": "Say hi"}]
 load_env_file(".env")  # MODEL and provider keys; existing environment variables win
@@ -61,7 +61,7 @@ def offline_demo(tmp: Path) -> None:
     print("4. (cost lines above) trace summary:", client.tracer.summary())
     print("   trace file lines:", len((tmp / "traces.jsonl").read_text().splitlines()), "(no prompt text, only SHA-256)")
 
-    cfg = tmp / "llmgateway.yaml"
+    cfg = tmp / "llmswitchboard.yaml"
     cfg.write_text("policy:\n  providers: [openrouter, openai]\nclient:\n  max_attempts: 2\n")
     print("5. YAML config ->", type(build_client(cfg)).__name__)
 
@@ -72,7 +72,7 @@ def online_quote() -> None:
         print("  ", r.offer.label, f"${r.offer.estimate_cost(1000, 200):.6f} per 1k in/200 out")
 
 
-def live_call(config: str = "llmgateway.yaml" if Path("llmgateway.yaml").exists() else "llmgateway.example.yaml") -> None:
+def live_call(config: str = "llmswitchboard.yaml" if Path("llmswitchboard.yaml").exists() else "llmswitchboard.example.yaml") -> None:
     """Real call. The client comes from the YAML, so its trace.path (JSONL), print_cost and
     wandb settings apply, and traces persist (unlike the offline demo's temporary directory)."""
 
