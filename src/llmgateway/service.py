@@ -259,7 +259,8 @@ def _pid_alive(pid: int) -> bool:
     """True when ``pid`` is a running llmgateway tray (python, or the frozen llmgateway.exe)."""
 
     listing = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
-                             capture_output=True, text=True).stdout.lower()
+                             capture_output=True, text=True,
+                             creationflags=subprocess.CREATE_NO_WINDOW).stdout.lower()  # type: ignore[attr-defined]
     return "python" in listing or "llmgateway" in listing
 
 

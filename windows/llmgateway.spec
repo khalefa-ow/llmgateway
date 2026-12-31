@@ -5,6 +5,7 @@ import os
 
 from PyInstaller.utils.hooks import collect_submodules
 from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.win32 import winmanifest
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, '..'))  # the repository; SPECPATH is this folder
 
@@ -44,6 +45,16 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
+# One console program that never opens a window of its own. Started from a terminal it uses that terminal;
+# started at logon it gets no console, so there is no window whose closing would end the tray (and with it
+# every gateway). Needs Windows 11 24H2 or later; older versions ignore the setting and show a window.
+MANIFEST = winmanifest._DEFAULT_MANIFEST_XML.decode('utf-8').replace(
+    '<windowsSettings>',
+    '<windowsSettings>\n      <consoleAllocationPolicy xmlns="http://schemas.microsoft.com/SMI/2024/WindowsSettings">'
+    'detached</consoleAllocationPolicy>')
+if 'consoleAllocationPolicy' not in MANIFEST:
+    raise SystemExit('PyInstaller changed its default manifest: update MANIFEST in llmgateway.spec')
+
 exe = EXE(
     pyz,
     a.scripts,
@@ -55,6 +66,7 @@ exe = EXE(
     strip=False,
     upx=True,
     console=True,
+    manifest=MANIFEST,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

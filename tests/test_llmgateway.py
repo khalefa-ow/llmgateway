@@ -1016,3 +1016,18 @@ def test_run_foreground_starts_profiles_and_stops_them(tmp_path, monkeypatch):
     assert tray.run_foreground(tmp_path, tmp_path / ".env", 0, ["nope"], out=out, stop=stop) == 2
     assert "no profile named nope" in out.getvalue()
     assert tray.run_foreground(tmp_path / "empty", tmp_path / ".env", 0, None, out=out, stop=stop) == 2
+
+
+def test_missing_console_streams_are_replaced(monkeypatch):
+    import sys
+
+    from llmgateway.cli import _utf8_stdio
+
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    _utf8_stdio()
+    print("discarded")
+    print("discarded", file=sys.stderr)
+    assert sys.stdout.isatty() in (True, False)  # uvicorn asks
+    sys.stdout.close()
+    sys.stderr.close()

@@ -73,8 +73,14 @@ def server_options(config_path: str | None, host: str | None, port: int | None) 
 
 
 def _utf8_stdio() -> None:
-    """Windows pipes/redirects default to the ANSI code page (cp1252), which can't encode prompts or "…"."""
+    """Windows pipes/redirects default to the ANSI code page (cp1252), which can't encode prompts or "…".
 
+    Started without a console (the tray at logon) there are no streams at all; uvicorn and print to stderr
+    need some, so output is discarded then."""
+
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name) is None:
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
     for stream in (sys.stdout, sys.stderr):
         if (getattr(stream, "encoding", "") or "").lower().replace("-", "") != "utf8" and hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")

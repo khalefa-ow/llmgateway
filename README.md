@@ -601,3 +601,5 @@ The tray icon then runs and controls every profile without Python. Use `service 
 
 This is a per-user startup entry in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, not a Windows
 `services.msc` service. It requires no Administrator rights and starts when that user logs in.
+The tray starts with no window on Windows 11 24H2 or later. Older versions open a console window for it; closing
+that window stops the tray and every gateway.
