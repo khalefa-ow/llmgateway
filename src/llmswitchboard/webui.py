@@ -2,7 +2,7 @@
 the browser is on the same machine)."""
 
 PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>llmgateway traces</title>
+<title>llmswitchboard traces</title>
 <style>
 body{font:14px system-ui;margin:0;display:flex;flex-direction:column;height:100vh}
 form{display:flex;flex-wrap:wrap;gap:.5em;padding:.7em 1em;background:#f1f3f4;border-bottom:1px solid #ccc;align-items:end}

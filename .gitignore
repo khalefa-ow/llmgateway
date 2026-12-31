@@ -18,6 +18,7 @@ old/
 gateway-data/
 
 # Local configs, copied from the *.example.yaml files
+/llmswitchboard*.yaml
 /llmgateway*.yaml
-!/llmgateway.example.yaml
+!/llmswitchboard.example.yaml
 /policy.yaml

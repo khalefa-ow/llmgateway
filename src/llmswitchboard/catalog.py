@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote
 
-from llmgateway.names import ModelName, parse_model_name
+from llmswitchboard.names import ModelName, parse_model_name
 
 OPENROUTER_API = "https://openrouter.ai/api/v1"
 LITELLM_PRICES_URL = (
@@ -102,14 +102,14 @@ class PriceSource(Protocol):
 
 
 def _default_cache_dir() -> Path:
-    if env := os.environ.get("LLMGATEWAY_CACHE_DIR"):
+    if env := os.environ.get("LLMSWITCHBOARD_CACHE_DIR"):
         return Path(env).expanduser()
     base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
-    return Path(base) / "llmgateway"
+    return Path(base) / "llmswitchboard"
 
 
 def _urllib_get(url: str, timeout: float = 30.0) -> Any:
-    request = urllib.request.Request(url, headers={"User-Agent": "llmgateway"})
+    request = urllib.request.Request(url, headers={"User-Agent": "llmswitchboard"})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.loads(response.read().decode("utf-8"))
 

@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
-# PyInstaller build of llmgateway.exe. Run windows\build.ps1, which calls:
-#   pyinstaller --noconfirm --clean --distpath dist --workpath build windows\llmgateway.spec
+# PyInstaller build of llmswitchboard.exe. Run windows\build.ps1, which calls:
+#   pyinstaller --noconfirm --clean --distpath dist --workpath build windows\llmswitchboard.spec
 import os
 
 from PyInstaller.utils.hooks import collect_submodules
@@ -9,10 +9,10 @@ from PyInstaller.utils.win32 import winmanifest
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, '..'))  # the repository; SPECPATH is this folder
 
-datas = [(os.path.join(ROOT, 'llmgateway.example.yaml'), '.'), (os.path.join(ROOT, 'policy.example.yaml'), '.')]
+datas = [(os.path.join(ROOT, 'llmswitchboard.example.yaml'), '.'), (os.path.join(ROOT, 'policy.example.yaml'), '.')]
 binaries = []
 hiddenimports = ['uvicorn.logging', 'uvicorn.loops.auto', 'uvicorn.protocols.http.auto', 'uvicorn.protocols.websockets.auto']
-hiddenimports += collect_submodules('llmgateway')
+hiddenimports += collect_submodules('llmswitchboard')
 hiddenimports += ['python_multipart', 'multipart']  # file uploads (/v1/audio/transcriptions); imported lazily by Starlette
 tmp_ret = collect_all('litellm')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
@@ -31,7 +31,7 @@ for package in ('faster_whisper', 'ctranslate2', 'av', 'tokenizers'):
 
 
 a = Analysis(
-    [os.path.join(ROOT, 'src', 'llmgateway', 'cli.py')],
+    [os.path.join(ROOT, 'src', 'llmswitchboard', 'cli.py')],
     pathex=[os.path.join(ROOT, 'src')],
     binaries=binaries,
     datas=datas,
@@ -53,14 +53,14 @@ MANIFEST = winmanifest._DEFAULT_MANIFEST_XML.decode('utf-8').replace(
     '<windowsSettings>\n      <consoleAllocationPolicy xmlns="http://schemas.microsoft.com/SMI/2024/WindowsSettings">'
     'detached</consoleAllocationPolicy>')
 if 'consoleAllocationPolicy' not in MANIFEST:
-    raise SystemExit('PyInstaller changed its default manifest: update MANIFEST in llmgateway.spec')
+    raise SystemExit('PyInstaller changed its default manifest: update MANIFEST in llmswitchboard.spec')
 
 exe = EXE(
     pyz,
     a.scripts,
     [],
     exclude_binaries=True,
-    name='llmgateway',
+    name='llmswitchboard',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -80,5 +80,5 @@ coll = COLLECT(
     strip=False,
     upx=True,
     upx_exclude=[],
-    name='llmgateway',
+    name='llmswitchboard',
 )

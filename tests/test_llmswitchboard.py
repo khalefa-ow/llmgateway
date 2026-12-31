@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from llmgateway import (
+from llmswitchboard import (
     JsonFetcher,
     JsonlTraceSink,
     LiteLLMPriceSource,
@@ -20,7 +20,7 @@ from llmgateway import (
     parse_model_name,
     parse_query,
 )
-from llmgateway.catalog import LITELLM_PRICES_URL, OPENROUTER_API
+from llmswitchboard.catalog import LITELLM_PRICES_URL, OPENROUTER_API
 
 OR_MODELS = {
     "data": [
@@ -274,7 +274,7 @@ def test_openrouter_regex_limit_caps_endpoint_fetches(tmp_path):
 
 
 def test_cli_group_by_quant_orders_groups_and_limits_per_group(monkeypatch, capsys, tmp_path):
-    from llmgateway import cli
+    from llmswitchboard import cli
 
     monkeypatch.setattr(
         cli, "JsonFetcher", lambda **kw: JsonFetcher(cache_dir=tmp_path, get=fake_get)
@@ -291,7 +291,7 @@ def test_cli_group_by_quant_orders_groups_and_limits_per_group(monkeypatch, caps
 def test_yaml_config_builds_client(tmp_path):
     import pytest
 
-    from llmgateway import build_client, load_config
+    from llmswitchboard import build_client, load_config
 
     cfg = tmp_path / "g.yaml"
     cfg.write_text(
@@ -320,14 +320,14 @@ def test_yaml_config_builds_client(tmp_path):
 def test_example_yaml_is_valid():
     from pathlib import Path
 
-    from llmgateway import build_client
+    from llmswitchboard import build_client
 
-    assert build_client(Path(__file__).parents[1] / "llmgateway.example.yaml") is not None
+    assert build_client(Path(__file__).parents[1] / "llmswitchboard.example.yaml") is not None
 
 
 def test_subscription_proxy_headers_and_config(monkeypatch):
-    from llmgateway import SubscriptionProxy, build_client
-    from llmgateway.catalog import Offer
+    from llmswitchboard import SubscriptionProxy, build_client
+    from llmswitchboard.catalog import Offer
 
     offer = Offer(route="direct", provider="anthropic", model_id="m", litellm_model="anthropic/m",
                   key="m", input_cost_per_token=1, output_cost_per_token=1, api_key_env="ANTHROPIC_API_KEY")
@@ -347,8 +347,8 @@ def test_subscription_proxy_headers_and_config(monkeypatch):
 
 
 def test_subscription_identity_prompt_is_prepended_once():
-    from llmgateway import SubscriptionProxy
-    from llmgateway.client import CLAUDE_CODE_IDENTITY
+    from llmswitchboard import SubscriptionProxy
+    from llmswitchboard.client import CLAUDE_CODE_IDENTITY
 
     proxy = SubscriptionProxy("http://proxy:4000")
     user = [{"role": "user", "content": "Hi"}]
@@ -361,8 +361,8 @@ def test_subscription_identity_prompt_is_prepended_once():
 
 
 def test_proxy_config_and_env(tmp_path):
-    from llmgateway.cli import main
-    from llmgateway.proxy import build_command, check_env, write_proxy_config
+    from llmswitchboard.cli import main
+    from llmswitchboard.proxy import build_command, check_env, write_proxy_config
 
     path = write_proxy_config(tmp_path / "p.yaml")
     import yaml
@@ -384,7 +384,7 @@ def test_proxy_config_and_env(tmp_path):
 def test_tilde_paths_expand_to_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))  # what expanduser reads on Windows
-    from llmgateway import JsonlTraceSink, ResponseCache
+    from llmswitchboard import JsonlTraceSink, ResponseCache
 
     assert ResponseCache("~/c.sqlite").path == tmp_path / "c.sqlite"
     assert JsonlTraceSink("~/t.jsonl").path == tmp_path / "t.jsonl"
@@ -392,7 +392,7 @@ def test_tilde_paths_expand_to_home(tmp_path, monkeypatch):
 
 def test_sub_prefix_uses_subscription(monkeypatch):
     import sys, types
-    from llmgateway import LLMClient, LiteLLMTransport, Offer, RouteSelector, SelectionPolicy, StaticPriceSource
+    from llmswitchboard import LLMClient, LiteLLMTransport, Offer, RouteSelector, SelectionPolicy, StaticPriceSource
 
     offer = Offer(route="direct", provider="anthropic", model_id="claude-sonnet-4-5", litellm_model="anthropic/claude-sonnet-4-5",
                   key="claude-sonnet-4-5", input_cost_per_token=1e-6, output_cost_per_token=1e-6, api_key_env="ANTHROPIC_API_KEY")
@@ -405,7 +405,7 @@ def test_sub_prefix_uses_subscription(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "litellm", types.SimpleNamespace(completion=completion))
     started = []
-    monkeypatch.setattr("llmgateway.proxy.ensure_proxy", lambda url, env=None, **kw: started.append(url))
+    monkeypatch.setattr("llmswitchboard.proxy.ensure_proxy", lambda url, env=None, **kw: started.append(url))
     env = {"LITELLM_PROXY_API_KEY": "pk", "CLAUDE_CODE_OAUTH_TOKEN": "tok"}
     client = LLMClient(
         selector=RouteSelector([StaticPriceSource([offer])], SelectionPolicy(), env={}),
@@ -421,7 +421,7 @@ def test_sub_prefix_uses_subscription(monkeypatch):
 
 def test_codex_sub_prefix_uses_chatgpt_oauth_without_api_key(monkeypatch):
     import sys, types
-    from llmgateway import LLMClient, LiteLLMTransport, Offer, RouteSelector, SelectionPolicy, StaticPriceSource
+    from llmswitchboard import LLMClient, LiteLLMTransport, Offer, RouteSelector, SelectionPolicy, StaticPriceSource
 
     offer = Offer(route="direct", provider="openai", model_id="gpt-5.3-codex", litellm_model="openai/gpt-5.3-codex",
                   key="gpt-5-3-codex", input_cost_per_token=1e-6, output_cost_per_token=2e-6,
@@ -451,7 +451,7 @@ def test_codex_sub_prefix_uses_chatgpt_oauth_without_api_key(monkeypatch):
 
 
 def test_format_cost_shows_api_equivalent_only_for_free_calls():
-    from llmgateway.tracing import format_cost
+    from llmswitchboard.tracing import format_cost
 
     assert format_cost(0.0, 0.0123) == "$0.000000 ($0.012300)"
     assert format_cost(0.5, 0.0123) == "$0.500000"
@@ -460,7 +460,7 @@ def test_format_cost_shows_api_equivalent_only_for_free_calls():
 
 def test_print_and_wandb_sinks(capsys):
     import io
-    from llmgateway import PrintTraceSink, WandbTraceSink, TraceRecord
+    from llmswitchboard import PrintTraceSink, WandbTraceSink, TraceRecord
 
     rec = TraceRecord(run_id="r", requested_model="alias", route="direct", provider="p", provider_model_id="m",
                       litellm_model="p/m", status="succeeded", cache_hit=False, latency_ms=1.0,
@@ -485,7 +485,7 @@ def test_print_and_wandb_sinks(capsys):
 
 def test_show_content_prints_request_and_response_only_when_enabled():
     import io
-    from llmgateway import LLMClient, PrintTraceSink, Tracer, Offer, RouteSelector, SelectionPolicy, StaticPriceSource, TransportResult
+    from llmswitchboard import LLMClient, PrintTraceSink, Tracer, Offer, RouteSelector, SelectionPolicy, StaticPriceSource, TransportResult
 
     offer = Offer(route="direct", provider="p", model_id="m", litellm_model="p/m", key="m",
                   input_cost_per_token=1e-6, output_cost_per_token=1e-6, api_key_env="X")
@@ -513,7 +513,7 @@ def test_show_content_prints_request_and_response_only_when_enabled():
 
 def test_print_shows_requested_and_called_model():
     import io
-    from llmgateway import PrintTraceSink, TraceRecord
+    from llmswitchboard import PrintTraceSink, TraceRecord
 
     rec = TraceRecord(run_id="r", requested_model="sub/anthropic/claude-sonnet-4.5", route="direct",
                       provider="anthropic", provider_model_id="claude-sonnet-4-5",
@@ -525,7 +525,7 @@ def test_print_shows_requested_and_called_model():
 
 
 def test_quantization_in_model_name():
-    from llmgateway import Offer, RouteSelector, SelectionPolicy, StaticPriceSource, parse_model_name
+    from llmswitchboard import Offer, RouteSelector, SelectionPolicy, StaticPriceSource, parse_model_name
 
     def o(provider, quant, price):
         return Offer(route="openrouter", provider=provider, model_id="x/m", litellm_model="openrouter/x/m", key="m",
@@ -538,13 +538,13 @@ def test_quantization_in_model_name():
     assert [r.offer.provider for r in sel.rank("m@fp4")] == ["a/fp4"]                  # requested -> allowed
     assert [r.offer.provider for r in sel.rank("m@fp8,bf16")] == ["b/fp8", "c/bf16"]
     import pytest
-    from llmgateway import NoOfferError
+    from llmswitchboard import NoOfferError
     with pytest.raises(NoOfferError):
         sel.rank("m@int8")
 
 
 def test_weave_sink_logs_metadata_only():
-    from llmgateway import TraceRecord, WeaveTraceSink
+    from llmswitchboard import TraceRecord, WeaveTraceSink
 
     seen = []
     rec = TraceRecord(run_id="r", requested_model="alias", route="direct", provider="p", provider_model_id="m",
@@ -560,7 +560,7 @@ def test_weave_sink_logs_metadata_only():
 
 
 def test_weave_sink_names_and_tags_each_call():
-    from llmgateway import TraceRecord, WeaveTraceSink
+    from llmswitchboard import TraceRecord, WeaveTraceSink
 
     seen = []
     rec = TraceRecord(run_id="r", requested_model="m", route="direct", provider="p", provider_model_id="m",
@@ -574,7 +574,7 @@ def test_weave_sink_names_and_tags_each_call():
 
 
 def test_trace_enabled_switch(tmp_path):
-    from llmgateway import build_client
+    from llmswitchboard import build_client
 
     path = tmp_path / "t.jsonl"
     on = build_client({"trace": {"path": str(path)}})
@@ -584,8 +584,8 @@ def test_trace_enabled_switch(tmp_path):
 
 
 def test_policy_file_and_subscription_first(tmp_path, selector):
-    from llmgateway.config import load_config, policy_from_config
-    from llmgateway.selector import RouteSelector
+    from llmswitchboard.config import load_config, policy_from_config
+    from llmswitchboard.selector import RouteSelector
     (tmp_path / "policy.yaml").write_text("providers: [sub/openai, openai]\nrequire_credentials: false\ninput_tokens: 7\n")
     (tmp_path / "c.yaml").write_text("policy_file: policy.yaml\npolicy:\n  input_tokens: 9\ntrace:\n  enabled: false\n")
     cfg = load_config(tmp_path / "c.yaml")
@@ -601,7 +601,7 @@ def test_policy_file_and_subscription_first(tmp_path, selector):
 
 
 def test_project_switch_live_and_from_file(tmp_path):
-    from llmgateway.tracing import Tracer
+    from llmswitchboard.tracing import Tracer
 
     seen = []
 
@@ -629,7 +629,7 @@ def test_project_switch_live_and_from_file(tmp_path):
 
 
 def test_trace_view_renders_cost_request_response():
-    from llmgateway.traceview import render
+    from llmswitchboard.traceview import render
 
     page = render("p", [{"started_at": "t", "url": None, "status": "succeeded", "cost": 0.5, "duration_ms": 12.0,
                          "input": [{"role": "user", "content": "q"}], "output": "<b>hi</b>",
@@ -639,7 +639,7 @@ def test_trace_view_renders_cost_request_response():
                                        "cost": 0.5, "duration_ms": 7.0}]}])
     assert "$0.500000" in page and "&lt;b&gt;hi" in page and "total $0.500000" in page
     assert "AuthenticationError" in page and "2 attempt(s)" in page
-    from llmgateway.traceview import message_blocks
+    from llmswitchboard.traceview import message_blocks
 
     assert message_blocks([{"role": "user", "content": [{"type": "input_text", "text": "a\nb"}]},
                            {"type": "function_call", "name": "sh", "arguments": "ls"},
@@ -654,7 +654,7 @@ def test_request_trace_has_parent_and_children():
     from dataclasses import replace
     from types import SimpleNamespace
 
-    from llmgateway import LLMClient, Offer, Tracer
+    from llmswitchboard import LLMClient, Offer, Tracer
 
     events = []
 
@@ -693,7 +693,7 @@ def test_request_trace_has_parent_and_children():
 
 
 def test_project_scope_local_overrides_global(tmp_path):
-    from llmgateway.tracing import Tracer
+    from llmswitchboard.tracing import Tracer
 
     seen = []
 
@@ -720,7 +720,7 @@ def test_project_scope_local_overrides_global(tmp_path):
 def test_trace_record_to_dict_ignores_unpicklable_private_fields():
     import threading
 
-    from llmgateway import TraceRecord
+    from llmswitchboard import TraceRecord
 
     rec = TraceRecord(run_id="r", requested_model="m", route="direct", provider="p", provider_model_id="m",
                       litellm_model="p/m", status="succeeded", cache_hit=False, latency_ms=1.0, tags={"a": "b"})
@@ -731,7 +731,7 @@ def test_trace_record_to_dict_ignores_unpicklable_private_fields():
 
 
 def test_trace_view_collapses_long_blocks_without_scroll_bars():
-    from llmgateway.traceview import LONG_CHARS, render
+    from llmswitchboard.traceview import LONG_CHARS, render
 
     long = "x" * (LONG_CHARS + 1)
     row = {"id": "a", "started_at": "2026-12-22T10:00:00", "status": "succeeded", "cost": 0.0, "api_cost": 0.01,
@@ -746,7 +746,7 @@ def test_trace_view_collapses_long_blocks_without_scroll_bars():
 
 
 def test_trace_view_highlights_only_items_added_since_the_models_last_turn():
-    from llmgateway.traceview import added_from, render
+    from llmswitchboard.traceview import added_from, render
 
     first = [{"role": "developer", "content": "rules"}, {"role": "user", "content": "<env>"},
              {"role": "user", "content": "hi"}]
@@ -766,8 +766,8 @@ def test_trace_view_highlights_only_items_added_since_the_models_last_turn():
 
 def test_cached_tokens_estimated_from_a_repeated_prompt_prefix():
     import types
-    from llmgateway import LLMClient, Offer
-    from llmgateway.client import TransportResult
+    from llmswitchboard import LLMClient, Offer
+    from llmswitchboard.client import TransportResult
 
     offer = Offer(route="direct", provider="openai", model_id="m", litellm_model="chatgpt/m", key="m",
                   input_cost_per_token=0.0, output_cost_per_token=0.0, api_key_env="",
@@ -788,7 +788,7 @@ def test_cached_tokens_estimated_from_a_repeated_prompt_prefix():
 
 
 def test_trace_view_handles_weave_lists_that_cannot_be_sliced():
-    from llmgateway.traceview import render
+    from llmswitchboard.traceview import render
 
     class NoSlice(list):  # like weave's WeaveList
         def __getitem__(self, key):
@@ -804,9 +804,9 @@ def test_trace_view_handles_weave_lists_that_cannot_be_sliced():
 
 
 def test_tray_trace_project_is_per_profile(tmp_path):
-    from llmgateway.tray import TraceProject, TrayState
+    from llmswitchboard.tray import TraceProject, TrayState
 
-    config = tmp_path / "llmgateway.yaml"
+    config = tmp_path / "llmswitchboard.yaml"
     config.write_text(f"trace:\n  project_file: {(tmp_path / 'global.json').as_posix()}\n"
                       "  weave:\n    project: base\n", encoding="utf-8")
     state = TrayState(tmp_path / "tray.json")
@@ -826,7 +826,7 @@ def test_tray_trace_project_is_per_profile(tmp_path):
 
 
 def test_tray_profiles_are_independent(tmp_path, monkeypatch):
-    from llmgateway import tray
+    from llmswitchboard import tray
 
     spawned = []
 
@@ -840,51 +840,51 @@ def test_tray_profiles_are_independent(tmp_path, monkeypatch):
         def poll(self):
             return self.code
 
-    monkeypatch.setattr("llmgateway.config.DEFAULT_PROJECT_FILE", str(tmp_path / "global.json"))
+    monkeypatch.setattr("llmswitchboard.config.DEFAULT_PROJECT_FILE", str(tmp_path / "global.json"))
     monkeypatch.setattr(tray.subprocess, "Popen", FakeProc)
     monkeypatch.setattr(tray, "alive", lambda url, timeout=1.0: False)
     monkeypatch.setattr(tray, "kill_tree", lambda proc: setattr(proc, "code", 0))
-    (tmp_path / "llmgateway.yaml").write_text("server:\n  port: 4001\n", encoding="utf-8")
-    (tmp_path / "llmgateway2.yaml").write_text("server:\n  port: 4002\n", encoding="utf-8")
-    (tmp_path / "llmgateway3.yaml").write_text("server:\n  port: 4001\n", encoding="utf-8")  # clash
-    (tmp_path / "llmgateway.example.yaml").write_text("{}", encoding="utf-8")  # not a profile
-    (tmp_path / "llmgateway-bad.yaml").write_text("nope: 1\n", encoding="utf-8")
+    (tmp_path / "llmswitchboard.yaml").write_text("server:\n  port: 4001\n", encoding="utf-8")
+    (tmp_path / "llmswitchboard2.yaml").write_text("server:\n  port: 4002\n", encoding="utf-8")
+    (tmp_path / "llmswitchboard3.yaml").write_text("server:\n  port: 4001\n", encoding="utf-8")  # clash
+    (tmp_path / "llmswitchboard.example.yaml").write_text("{}", encoding="utf-8")  # not a profile
+    (tmp_path / "llmswitchboard-bad.yaml").write_text("nope: 1\n", encoding="utf-8")
 
     profiles = tray.Profiles(tmp_path, tmp_path / ".env")
     by_name = {p.name: p for p in profiles.all()}
-    assert sorted(by_name) == ["llmgateway", "llmgateway-bad", "llmgateway2", "llmgateway3"]
-    assert by_name["llmgateway-bad"].gateway is None and "nope" in by_name["llmgateway-bad"].error
+    assert sorted(by_name) == ["llmswitchboard", "llmswitchboard-bad", "llmswitchboard2", "llmswitchboard3"]
+    assert by_name["llmswitchboard-bad"].gateway is None and "nope" in by_name["llmswitchboard-bad"].error
 
     problems = profiles.autostart()
-    assert any("llmgateway-bad" in p for p in problems) and any("port 4001" in p for p in problems)
-    assert len(spawned) == 2  # llmgateway and llmgateway2; llmgateway3 clashes with llmgateway
-    dirs = {env["LLMGATEWAY_PROFILE"]: cwd for _, cwd, env in spawned}
-    assert dirs == {"llmgateway": tmp_path / "gateway-data" / "profiles" / "llmgateway",
-                    "llmgateway2": tmp_path / "gateway-data" / "profiles" / "llmgateway2"}
-    assert all(env["LLMGATEWAY_TRAY_STATE"] == str(tmp_path / "gateway-data" / "tray.json")
+    assert any("llmswitchboard-bad" in p for p in problems) and any("port 4001" in p for p in problems)
+    assert len(spawned) == 2  # llmswitchboard and llmswitchboard2; llmswitchboard3 clashes with llmswitchboard
+    dirs = {env["LLMSWITCHBOARD_PROFILE"]: cwd for _, cwd, env in spawned}
+    assert dirs == {"llmswitchboard": tmp_path / "gateway-data" / "profiles" / "llmswitchboard",
+                    "llmswitchboard2": tmp_path / "gateway-data" / "profiles" / "llmswitchboard2"}
+    assert all(env["LLMSWITCHBOARD_TRAY_STATE"] == str(tmp_path / "gateway-data" / "tray.json")
                for _, _, env in spawned)
     cmd = spawned[1][0]
-    assert cmd[cmd.index("--port") + 1] == "4002" and cmd[cmd.index("--config") + 1].endswith("llmgateway2.yaml")
+    assert cmd[cmd.index("--port") + 1] == "4002" and cmd[cmd.index("--config") + 1].endswith("llmswitchboard2.yaml")
     assert cmd[cmd.index("--env-file") + 1] == str((tmp_path / ".env").resolve())
 
     profiles.watch()  # records every running profile's project for the trace search
     state = profiles.state.read()["profiles"]
-    assert state["llmgateway2"] == {"autostart": True, "project": "llmgateway"}
+    assert state["llmswitchboard2"] == {"autostart": True, "project": "llmgateway"}
 
-    profiles.stop(by_name["llmgateway"])  # remembered: stays off at the next tray start
-    assert not by_name["llmgateway"].running() and by_name["llmgateway2"].running()
-    assert profiles.state.profile("llmgateway")["autostart"] is False
-    assert profiles.start(by_name["llmgateway3"]) is None  # its port is free now
-    assert profiles.conflict(by_name["llmgateway"]) == "llmgateway3"
+    profiles.stop(by_name["llmswitchboard"])  # remembered: stays off at the next tray start
+    assert not by_name["llmswitchboard"].running() and by_name["llmswitchboard2"].running()
+    assert profiles.state.profile("llmswitchboard")["autostart"] is False
+    assert profiles.start(by_name["llmswitchboard3"]) is None  # its port is free now
+    assert profiles.conflict(by_name["llmswitchboard"]) == "llmswitchboard3"
 
     again = tray.Profiles(tmp_path, tmp_path / ".env")
     spawned.clear()
     again.autostart()
-    assert sorted(env["LLMGATEWAY_PROFILE"] for _, _, env in spawned) == ["llmgateway2", "llmgateway3"]
+    assert sorted(env["LLMSWITCHBOARD_PROFILE"] for _, _, env in spawned) == ["llmswitchboard2", "llmswitchboard3"]
 
 
 def test_tray_overall_state():
-    from llmgateway.tray import overall
+    from llmswitchboard.tray import overall
 
     assert overall([]) == "stopped"
     assert overall([("running", True), ("stopped", False)]) == "running"
@@ -894,7 +894,7 @@ def test_tray_overall_state():
 
 
 def test_service_tray_command(tmp_path):
-    from llmgateway import service
+    from llmswitchboard import service
 
     cmd = service.tray_command(tmp_path, ".env")
     assert cmd[-7:] == ["tray", "--base-dir", str(tmp_path.resolve()), "--env-file",
@@ -903,24 +903,24 @@ def test_service_tray_command(tmp_path):
     assert search[-9:] == ["search", "--port", "3999", "--host", "127.0.0.1", "--base-dir",
                            str(tmp_path.resolve()), "--env-file", str((tmp_path / ".env").resolve())]
     assert service.pid_path(tmp_path) == tmp_path / "gateway-data" / "tray.pid"
-    assert service.run_value_name(tmp_path) == f"llmgateway ({tmp_path.resolve().name})"
+    assert service.run_value_name(tmp_path) == f"llmswitchboard ({tmp_path.resolve().name})"
 
 
 def test_older_state_folder_is_used_until_it_is_renamed(tmp_path, monkeypatch):
-    from llmgateway import service
-    from llmgateway.config import project_files
-    from llmgateway.folders import state_folder
-    from llmgateway.tray import Profiles, TraceProject
+    from llmswitchboard import service
+    from llmswitchboard.config import project_files
+    from llmswitchboard.folders import state_folder
+    from llmswitchboard.tray import Profiles, TraceProject
 
     assert state_folder(tmp_path) == tmp_path / "gateway-data"
     old = tmp_path / ".llmgateway"
     old.mkdir()
-    (tmp_path / "llmgateway.yaml").write_text("server:\n  port: 4001\n", encoding="utf-8")
+    (tmp_path / "llmswitchboard.yaml").write_text("server:\n  port: 4001\n", encoding="utf-8")
     assert service.pid_path(tmp_path) == old / "tray.pid"
-    assert Profiles(tmp_path, tmp_path / ".env").all()[0].dir == old / "profiles" / "llmgateway"
+    assert Profiles(tmp_path, tmp_path / ".env").all()[0].dir == old / "profiles" / "llmswitchboard"
     assert TraceProject(None, tmp_path).files["local"] == old / "project.json"
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("LLMGATEWAY_STATE_DIR", raising=False)
+    monkeypatch.delenv("LLMSWITCHBOARD_STATE_DIR", raising=False)
     assert Path(project_files({})["local"]) == Path(".llmgateway/project.json")
     old.rename(tmp_path / "gateway-data")
     assert service.pid_path(tmp_path) == tmp_path / "gateway-data" / "tray.pid"
@@ -928,13 +928,13 @@ def test_older_state_folder_is_used_until_it_is_renamed(tmp_path, monkeypatch):
 
 
 def test_profile_files_sit_directly_in_its_folder(tmp_path, monkeypatch):
-    from llmgateway.config import state_path
-    from llmgateway.search import local_databases
+    from llmswitchboard.config import state_path
+    from llmswitchboard.search import local_databases
 
     folder = tmp_path / "gateway-data" / "profiles" / "work"
-    monkeypatch.delenv("LLMGATEWAY_STATE_DIR", raising=False)
+    monkeypatch.delenv("LLMSWITCHBOARD_STATE_DIR", raising=False)
     assert state_path("gateway-data/traces.sqlite") == Path("gateway-data/traces.sqlite")  # not in a profile
-    monkeypatch.setenv("LLMGATEWAY_STATE_DIR", str(folder))
+    monkeypatch.setenv("LLMSWITCHBOARD_STATE_DIR", str(folder))
     assert state_path("gateway-data/traces.sqlite") == folder / "traces.sqlite"
     assert state_path("gateway-data") == folder
     assert state_path(".llmgateway/traces.sqlite") == folder / "traces.sqlite"  # the older name in a config
@@ -947,34 +947,34 @@ def test_profile_files_sit_directly_in_its_folder(tmp_path, monkeypatch):
 
 
 def test_linux_service_units_match_the_tray(tmp_path):
-    from llmgateway import service
+    from llmswitchboard import service
 
-    (tmp_path / "llmgateway1.yaml").write_text("server: {port: 4001}\n", encoding="utf-8")
-    (tmp_path / "llmgateway work.yaml").write_text("server: {port: 4002, host: 0.0.0.0}\n", encoding="utf-8")
-    (tmp_path / "llmgateway.example.yaml").write_text("server: {port: 4001}\n", encoding="utf-8")  # not a profile
+    (tmp_path / "llmswitchboard1.yaml").write_text("server: {port: 4001}\n", encoding="utf-8")
+    (tmp_path / "llmswitchboard work.yaml").write_text("server: {port: 4002, host: 0.0.0.0}\n", encoding="utf-8")
+    (tmp_path / "llmswitchboard.example.yaml").write_text("server: {port: 4001}\n", encoding="utf-8")  # not a profile
     units = service.linux_units(tmp_path, ".env")
-    assert sorted(units) == ["llmgateway-llmgateway-work.service", "llmgateway-llmgateway1.service",
-                             "llmgateway-search.service"]
-    text, folder = units["llmgateway-llmgateway1.service"]
+    assert sorted(units) == ["llmswitchboard-llmswitchboard-work.service", "llmswitchboard-llmswitchboard1.service",
+                             "llmswitchboard-search.service"]
+    text, folder = units["llmswitchboard-llmswitchboard1.service"]
     state = tmp_path.resolve() / "gateway-data"
-    assert folder == state / "profiles" / "llmgateway1"
+    assert folder == state / "profiles" / "llmswitchboard1"
     assert f"WorkingDirectory={folder}" in text and f"StandardOutput=append:{folder / 'server.log'}" in text
     q = service._quote
-    assert "Environment=LLMGATEWAY_PROFILE=llmgateway1" in text
-    assert "Environment=" + q(f"LLMGATEWAY_STATE_DIR={folder}") in text
+    assert "Environment=LLMSWITCHBOARD_PROFILE=llmswitchboard1" in text
+    assert "Environment=" + q(f"LLMSWITCHBOARD_STATE_DIR={folder}") in text
     assert "--port 4001 --host 127.0.0.1" in text and q(str(tmp_path.resolve() / ".env")) in text
-    work, _ = units["llmgateway-llmgateway-work.service"]
+    work, _ = units["llmswitchboard-llmswitchboard-work.service"]
     assert "--port 4002 --host 0.0.0.0" in work and '"' in work  # the path with a space is quoted
-    search, _ = units["llmgateway-search.service"]
+    search, _ = units["llmswitchboard-search.service"]
     assert " search --port 3999 --host 127.0.0.1 --base-dir " in search
-    assert "llmgateway-search.service" not in service.linux_units(tmp_path, ".env", search_port=0)
+    assert "llmswitchboard-search.service" not in service.linux_units(tmp_path, ".env", search_port=0)
 
-    (tmp_path / "llmgateway3.yaml").write_text("server: {port: 4001}\n", encoding="utf-8")
+    (tmp_path / "llmswitchboard3.yaml").write_text("server: {port: 4001}\n", encoding="utf-8")
     with pytest.raises(ValueError, match="both use port 4001"):
         service.linux_units(tmp_path)
 
 def test_env_file_with_byte_order_mark_loads_its_first_key(tmp_path, monkeypatch):
-    from llmgateway.cli import load_env_file
+    from llmswitchboard.cli import load_env_file
 
     env = tmp_path / ".env"
     env.write_bytes(b"\xef\xbb\xbfFIRST_TEST_KEY=one\r\nSECOND_TEST_KEY='two'\r\n")  # as Notepad saves it
@@ -989,10 +989,10 @@ def test_run_foreground_starts_profiles_and_stops_them(tmp_path, monkeypatch):
     import io
     import threading
 
-    from llmgateway import tray
+    from llmswitchboard import tray
 
-    (tmp_path / "llmgateway1.yaml").write_text("server: {port: 4601}\n", encoding="utf-8")
-    (tmp_path / "llmgateway2.yaml").write_text("server: {port: 4602}\n", encoding="utf-8")
+    (tmp_path / "llmswitchboard1.yaml").write_text("server: {port: 4601}\n", encoding="utf-8")
+    (tmp_path / "llmswitchboard2.yaml").write_text("server: {port: 4602}\n", encoding="utf-8")
     events = []
     monkeypatch.setattr(tray.Gateway, "start", lambda self: events.append(("start", self.url)))
     monkeypatch.setattr(tray.Gateway, "stop", lambda self: events.append(("stop", self.url)))
@@ -1011,7 +1011,7 @@ def test_run_foreground_starts_profiles_and_stops_them(tmp_path, monkeypatch):
     assert all(p.get("autostart", True) for p in state.get("profiles", {}).values())  # the tray's choices untouched
 
     events.clear()
-    assert tray.run_foreground(tmp_path, tmp_path / ".env", 0, ["llmgateway2"], out=out, stop=stop) == 0
+    assert tray.run_foreground(tmp_path, tmp_path / ".env", 0, ["llmswitchboard2"], out=out, stop=stop) == 0
     assert {url for kind, url in events if kind == "start"} == {"http://127.0.0.1:4602"}  # search off, one profile
     assert tray.run_foreground(tmp_path, tmp_path / ".env", 0, ["nope"], out=out, stop=stop) == 2
     assert "no profile named nope" in out.getvalue()
@@ -1021,7 +1021,7 @@ def test_run_foreground_starts_profiles_and_stops_them(tmp_path, monkeypatch):
 def test_missing_console_streams_are_replaced(monkeypatch):
     import sys
 
-    from llmgateway.cli import _utf8_stdio
+    from llmswitchboard.cli import _utf8_stdio
 
     monkeypatch.setattr(sys, "stdout", None)
     monkeypatch.setattr(sys, "stderr", None)
@@ -1031,3 +1031,34 @@ def test_missing_console_streams_are_replaced(monkeypatch):
     assert sys.stdout.isatty() in (True, False)  # uvicorn asks
     sys.stdout.close()
     sys.stderr.close()
+
+def test_settings_under_the_old_project_name_still_work(tmp_path, monkeypatch):
+    import os
+
+    from llmswitchboard import legacy
+    from llmswitchboard.cli import load_env_file
+    from llmswitchboard.tray import profile_files
+
+    for name in ("API_KEY", "CACHE_DIR"):
+        monkeypatch.setenv(f"LLMSWITCHBOARD_{name}", "x")  # so monkeypatch restores what adopt_env sets
+        monkeypatch.delenv(f"LLMSWITCHBOARD_{name}")
+        monkeypatch.setenv(f"LLMGATEWAY_{name}", "x")
+        monkeypatch.delenv(f"LLMGATEWAY_{name}")
+    monkeypatch.setenv("LLMSWITCHBOARD_CACHE_DIR", "new")
+    (tmp_path / ".env").write_text("LLMGATEWAY_API_KEY=old-key\nLLMGATEWAY_CACHE_DIR=old\n", encoding="utf-8")
+    load_env_file(tmp_path / ".env")
+    assert os.environ["LLMSWITCHBOARD_API_KEY"] == "old-key"
+    assert os.environ["LLMSWITCHBOARD_CACHE_DIR"] == "new"  # the new name wins
+
+    for name in ("llmgateway-a.yaml", "llmswitchboard-b.yaml", "llmswitchboard.example.yaml", "other.yaml"):
+        (tmp_path / name).write_text("{}", encoding="utf-8")
+    assert [p.name for p in profile_files(tmp_path)] == ["llmgateway-a.yaml", "llmswitchboard-b.yaml"]
+
+    new, old = tmp_path / "llmswitchboard" / "project.json", tmp_path / "llmgateway" / "project.json"
+    assert legacy.user_file(new) == new
+    old.parent.mkdir()
+    old.write_text("{}", encoding="utf-8")
+    assert legacy.user_file(new) == old
+    new.parent.mkdir()
+    new.write_text("{}", encoding="utf-8")
+    assert legacy.user_file(new) == new

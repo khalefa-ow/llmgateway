@@ -1,18 +1,18 @@
 """One system tray icon that runs every gateway profile in a folder and controls each one.
 
-A profile is one ``llmgateway*.yaml`` file in the base folder. Each runs as its own hidden ``serve`` child
+A profile is one ``llmswitchboard*.yaml`` file in the base folder. Each runs as its own hidden ``serve`` child
 whose working directory is the profile's state folder, ``gateway-data/profiles/<name>/``: its files (JSONL and
 SQLite traces, response cache, W&B files, the local trace-project file) land directly there, because a
 configured ``gateway-data/<x>`` path means ``<that folder>/<x>`` in a profile (see ``config.state_path``), and its log
 is ``server.log`` there. So profiles never share traces, cache or trace project.
 
-Every request a profile serves is tagged ``profile=<name>``. The tray also runs ``llmgateway search`` on
+Every request a profile serves is tagged ``profile=<name>``. The tray also runs ``llmswitchboard search`` on
 ``--search-port`` (default 3999): one trace search page for all profiles, up even when no gateway is.
 
 Menu: open trace search; per profile start / stop / restart, trace project, log and folder; start all,
 stop all, quit. The icon is green when every profile that should run answers, amber while one starts,
 red when one keeps crashing (a crashed server is restarted up to MAX_RESTARTS quick times in a row).
-Needs ``llmgateway[tray]`` (pystray + Pillow).
+Needs ``llmswitchboard[tray]`` (pystray + Pillow).
 """
 
 from __future__ import annotations
@@ -26,15 +26,16 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
-from llmgateway.folders import STATE_DIR, state_folder
+from llmswitchboard import legacy
+from llmswitchboard.folders import STATE_DIR, state_folder
 
 MAX_RESTARTS = 5
 STABLE_SECONDS = 60  # a server that stayed up this long resets the failure count
 MAX_RECENT = 8
 STATE_FILE = "tray.json"  # in <base>/gateway-data: recent projects and per-profile settings
-PROFILE_ENV = "LLMGATEWAY_PROFILE"  # set on each `serve` child: its profile name, used as a trace tag
-STATE_ENV = "LLMGATEWAY_TRAY_STATE"  # set on each `serve` child: the shared tray.json
-FOLDER_ENV = "LLMGATEWAY_STATE_DIR"  # set on each `serve` child: its own folder (see config.state_path)
+PROFILE_ENV = "LLMSWITCHBOARD_PROFILE"  # set on each `serve` child: its profile name, used as a trace tag
+STATE_ENV = "LLMSWITCHBOARD_TRAY_STATE"  # set on each `serve` child: the shared tray.json
+FOLDER_ENV = "LLMSWITCHBOARD_STATE_DIR"  # set on each `serve` child: its own folder (see config.state_path)
 
 COLORS = {"running": (46, 160, 67), "starting": (219, 154, 4), "external": (56, 132, 244),
           "stopped": (140, 140, 140), "crashed": (207, 34, 46), "invalid": (207, 34, 46)}
@@ -214,14 +215,14 @@ class TrayState:
 class TraceProject:
     """The W&B/Weave project one profile's new traces go to.
 
-    The profile's own (local) project file wins; else the user-level (global) one that `llmgateway project`
+    The profile's own (local) project file wins; else the user-level (global) one that `llmswitchboard project`
     writes; else the config's ``trace.weave.project``. The tray only writes the profile's own file, so
     switching one profile never moves another. A running gateway picks up a change on its next request.
     """
 
     def __init__(self, config: Path | None, workdir: Path, state: TrayState | None = None,
                  state_dir: Path | None = None) -> None:
-        from llmgateway.config import DEFAULT_PROJECT_FILE, LOCAL_PROJECT_NAME, load_config, state_path
+        from llmswitchboard.config import DEFAULT_PROJECT_FILE, LOCAL_PROJECT_NAME, load_config, state_path
 
         try:
             cfg = load_config(config) if config and config.is_file() else {}
@@ -260,7 +261,7 @@ class TraceProject:
     def switch(self, name: str) -> str:
         """Send this profile's new traces to ``name``."""
 
-        from llmgateway.tracing import normalize_project
+        from llmswitchboard.tracing import normalize_project
 
         name = normalize_project(name)
         self._write(name)
@@ -282,9 +283,11 @@ class TraceProject:
 
 
 def profile_files(base: Path) -> list[Path]:
-    """The profiles in ``base``: every ``llmgateway*.yaml`` / ``.yml``, except ``*.example.yaml``."""
+    """The profiles in ``base``: every ``llmswitchboard*.yaml`` / ``.yml``, except ``*.example.yaml``.
+    Files named ``llmgateway*`` (the project's old name) count too."""
 
-    found = {*base.glob("llmgateway*.yaml"), *base.glob("llmgateway*.yml")}
+    found = {path for name in ("llmswitchboard", legacy.NAME) for ext in ("yaml", "yml")
+             for path in base.glob(f"{name}*.{ext}")}
     return sorted(p.resolve() for p in found if p.is_file() and ".example." not in p.name)
 
 
@@ -305,8 +308,8 @@ class Profile:
     def load(self) -> None:
         """(Re)read the config: port, host and command. Takes effect at the next start."""
 
-        from llmgateway.config import load_config
-        from llmgateway.service import serve_command
+        from llmswitchboard.config import load_config
+        from llmswitchboard.service import serve_command
 
         try:
             self.mtime = self.path.stat().st_mtime_ns
@@ -483,9 +486,9 @@ def overall(states: list[tuple[str, bool]]) -> str:
 
 
 def search_gateway(base: Path, env_file: Path, port: int) -> Gateway | None:
-    """The ``llmgateway search`` child for all profiles in ``base``, or None when ``port`` is 0."""
+    """The ``llmswitchboard search`` child for all profiles in ``base``, or None when ``port`` is 0."""
 
-    from llmgateway.service import serve_command
+    from llmswitchboard.service import serve_command
 
     if not port:
         return None
@@ -497,7 +500,7 @@ def search_gateway(base: Path, env_file: Path, port: int) -> Gateway | None:
 def subscription_proxy(base: Path, env_file: Path, profiles: Profiles) -> Gateway | None:
     """Create the local proxy when a profile enables Claude subscriptions."""
 
-    from llmgateway.config import load_config
+    from llmswitchboard.config import load_config
 
     for profile in profiles.all():
         try:
@@ -505,7 +508,7 @@ def subscription_proxy(base: Path, env_file: Path, profiles: Profiles) -> Gatewa
         except Exception:  # a profile error is reported by the profile itself
             enabled = False
         if enabled:
-            from llmgateway.service import proxy_command
+            from llmswitchboard.service import proxy_command
 
             folder = state_folder(base) / "proxy"
             config = state_folder(base) / "litellm_proxy.yaml"
@@ -519,7 +522,7 @@ def sync_proxy_keys() -> None:
     """A single-user proxy has no virtual-key database, so its master key must match the gateway key
     exactly. Keep all aliases synchronized for the children."""
 
-    gateway_key = os.environ.get("LLMGATEWAY_API_KEY", "")
+    gateway_key = os.environ.get("LLMSWITCHBOARD_API_KEY", "")
     if gateway_key:
         os.environ["LITELLM_PROXY_API_KEY"] = gateway_key
         os.environ["LITELLM_MASTER_KEY"] = gateway_key
@@ -527,7 +530,7 @@ def sync_proxy_keys() -> None:
 
 def run_foreground(base: Path, env_file: Path, search_port: int = 3999, only: list[str] | None = None,
                    out: Any = None, stop: threading.Event | None = None) -> int:
-    """``llmgateway run``: the tray without an icon or anything installed. Starts every profile in ``base``
+    """``llmswitchboard run``: the tray without an icon or anything installed. Starts every profile in ``base``
     (or the ``only`` ones, by name), trace search and, if a profile needs it, the subscription proxy, each
     set up exactly as the tray does; prints their state as it changes, restarts crashed ones, and stops them
     all on Ctrl+C (or when ``stop`` is set). Returns 1 when nothing could start."""
@@ -549,7 +552,7 @@ def run_foreground(base: Path, env_file: Path, search_port: int = 3999, only: li
             return 2
         chosen = [p for p in chosen if p.name in only]
     if not chosen:
-        say(f"error: no llmgateway*.yaml in {profiles.base} (use --base-dir to point at the folder that holds your configs)")
+        say(f"error: no llmswitchboard*.yaml in {profiles.base} (use --base-dir to point at the folder that holds your configs)")
         return 2
     sync_proxy_keys()
     named = [("subscription proxy", subscription_proxy(profiles.base, profiles.env_file, profiles)),
@@ -579,7 +582,7 @@ def run_foreground(base: Path, env_file: Path, search_port: int = 3999, only: li
 
     rows = [(p.name, p.gateway, p.gateway.log_path) for p in started]
     rows += [(name, g, g.log_path) for name, g in named]
-    say(f"llmgateway: {len(started)} profile(s) from {profiles.base}. Ctrl+C stops everything.")
+    say(f"LLMSwitchboard: {len(started)} profile(s) from {profiles.base}. Ctrl+C stops everything.")
     for name, gateway, log in rows:
         say(f"  {name:<20} {gateway.url:<24} log: {log}")
     stop = stop or threading.Event()
@@ -606,12 +609,12 @@ def run_foreground(base: Path, env_file: Path, search_port: int = 3999, only: li
 
 
 def run_tray(base: Path, env_file: Path, search_port: int = 3999) -> int:
-    """Run one tray icon that controls every ``llmgateway*.yaml`` profile in ``base`` and their trace search."""
+    """Run one tray icon that controls every ``llmswitchboard*.yaml`` profile in ``base`` and their trace search."""
 
     try:
         import pystray
     except ImportError as exc:
-        raise RuntimeError(f"install llmgateway[tray] ({exc})") from exc
+        raise RuntimeError(f"install llmswitchboard[tray] ({exc})") from exc
 
     profiles = Profiles(base.resolve(), env_file.resolve())
     search = search_gateway(profiles.base, profiles.env_file, search_port)
@@ -623,7 +626,7 @@ def run_tray(base: Path, env_file: Path, search_port: int = 3999) -> int:
     states: dict[str, str] = {}  # profile name -> state at the last refresh (menu callbacks read this)
     search_state = {"value": "stopped"}  # the search service's state at the last refresh
 
-    def notify(icon, text: str, title: str = "llmgateway") -> None:
+    def notify(icon, text: str, title: str = "LLMSwitchboard") -> None:
         try:
             icon.notify(text[:250], title)
         except Exception:  # noqa: BLE001 - notifications are best effort
@@ -648,7 +651,7 @@ def run_tray(base: Path, env_file: Path, search_port: int = 3999) -> int:
         state = overall([(states[p.name], bool(p.gateway and p.gateway.wanted)) for p in items])
         running = sum(s in {"running", "starting"} for s in states.values())
         icon.icon = images[state]
-        icon.title = f"llmgateway: {running}/{len(items)} profiles running"[:127]
+        icon.title = f"LLMSwitchboard: {running}/{len(items)} profiles running"[:127]
         icon.menu = build_menu()
         icon.update_menu()
 
@@ -758,7 +761,7 @@ def run_tray(base: Path, env_file: Path, search_port: int = 3999) -> int:
             pystray.Menu.SEPARATOR,
         ]
         if not items:
-            menu.append(pystray.MenuItem(f"No llmgateway*.yaml in {profiles.base}", None, enabled=False))
+            menu.append(pystray.MenuItem(f"No llmswitchboard*.yaml in {profiles.base}", None, enabled=False))
         for profile in items:
             menu.append(pystray.MenuItem(title(profile), pystray.Menu(*profile_menu(profile))))
         menu += [
@@ -782,7 +785,7 @@ def run_tray(base: Path, env_file: Path, search_port: int = 3999) -> int:
             proxy.stop()
         icon.stop()
 
-    icon = pystray.Icon("llmgateway", images["stopped"], "llmgateway", build_menu())
+    icon = pystray.Icon("llmswitchboard", images["stopped"], "LLMSwitchboard", build_menu())
 
     def setup(icon) -> None:
         icon.visible = True

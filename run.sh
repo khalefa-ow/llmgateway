@@ -1,1 +1,1 @@
- uv run llmgateway serve --config llmgateway.example.yaml
+ uv run llmswitchboard serve --config llmswitchboard.example.yaml

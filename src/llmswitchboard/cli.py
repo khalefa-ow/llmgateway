@@ -1,4 +1,4 @@
-"""``llmgateway quote MODEL`` — list routes for a model, cheapest first."""
+"""``llmswitchboard quote MODEL`` — list routes for a model, cheapest first."""
 
 from __future__ import annotations
 
@@ -10,8 +10,9 @@ import html
 from dataclasses import replace
 from pathlib import Path
 
-from llmgateway.catalog import JsonFetcher
-from llmgateway.selector import DEFAULT_PROVIDERS, NoOfferError, RouteSelector, SelectionPolicy
+from llmswitchboard.catalog import JsonFetcher
+from llmswitchboard.legacy import adopt_env
+from llmswitchboard.selector import DEFAULT_PROVIDERS, NoOfferError, RouteSelector, SelectionPolicy
 
 
 def load_env_file(path: str | Path) -> int:
@@ -22,7 +23,7 @@ def load_env_file(path: str | Path) -> int:
         return 0
     loaded = 0
     # utf-8-sig: Notepad and Windows PowerShell save a byte-order mark, which would otherwise
-    # become part of the first key ("\ufeffLLMGATEWAY_API_KEY") and leave that key unset.
+    # become part of the first key ("\ufeffLLMSWITCHBOARD_API_KEY") and leave that key unset.
     for line in file.read_text(encoding="utf-8-sig").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
@@ -32,6 +33,7 @@ def load_env_file(path: str | Path) -> int:
         if value and key not in os.environ:
             os.environ[key] = value
             loaded += 1
+    adopt_env()
     return loaded
 
 
@@ -65,7 +67,7 @@ def exit_with_parent(pid: int) -> None:
 def server_options(config_path: str | None, host: str | None, port: int | None) -> tuple[str, int]:
     """Resolve server defaults from config; explicit command-line values win."""
 
-    from llmgateway.config import load_config
+    from llmswitchboard.config import load_config
 
     config = load_config(config_path) if config_path and Path(config_path).is_file() else {}
     server = config.get("server") or {}
@@ -95,14 +97,14 @@ def gateway_url(url: str | None, port: int | None) -> str | None:
 
 
 def gateway_request(base: str, path: str, body: dict | None = None, raw: bool = False):
-    """Call a running gateway's admin API with $LLMGATEWAY_API_KEY."""
+    """Call a running gateway's admin API with $LLMSWITCHBOARD_API_KEY."""
 
     import urllib.request
 
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(
         base + path, data=data, method="PUT" if data else "GET",
-        headers={"Authorization": f"Bearer {os.getenv('LLMGATEWAY_API_KEY', '')}",
+        headers={"Authorization": f"Bearer {os.getenv('LLMSWITCHBOARD_API_KEY', '')}",
                  "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=60) as resp:
         text = resp.read().decode("utf-8")
@@ -111,7 +113,7 @@ def gateway_request(base: str, path: str, body: dict | None = None, raw: bool = 
 
 def main(argv: list[str] | None = None) -> int:
     _utf8_stdio()
-    parser = argparse.ArgumentParser(prog="llmgateway")
+    parser = argparse.ArgumentParser(prog="llmswitchboard")
     sub = parser.add_subparsers(dest="command", required=True)
     quote = sub.add_parser("quote", help="rank routes for a model by estimated cost")
     quote.add_argument("model", help="model name, or a regular expression with --regex")
@@ -147,39 +149,39 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--env-file", default=".env")
     serve.add_argument("--policy-file", help="routing policy override")
     serve.add_argument("--parent-pid", type=int, help=argparse.SUPPRESS)  # exit when this process (the tray) dies
-    run = sub.add_parser("run", help="run every llmgateway*.yaml profile in --base-dir in this terminal, plus "
+    run = sub.add_parser("run", help="run every llmswitchboard*.yaml profile in --base-dir in this terminal, plus "
                                      "trace search, with nothing installed (no tray icon, no startup entry, no "
                                      "service); Ctrl+C stops them all")
-    run.add_argument("--base-dir", default=".", help="folder that holds the llmgateway*.yaml profiles and .env")
+    run.add_argument("--base-dir", default=".", help="folder that holds the llmswitchboard*.yaml profiles and .env")
     run.add_argument("--env-file", default=".env", help="relative to --base-dir; provider keys for every profile")
     run.add_argument("--profile", action="append", metavar="NAME",
                      help="run only this profile (file name without .yaml); repeat for several")
     run.add_argument("--search-port", type=int, default=3999, help="port of the trace search; 0 turns it off")
-    tray = sub.add_parser("tray", help="one tray icon that runs and controls every llmgateway*.yaml profile "
+    tray = sub.add_parser("tray", help="one tray icon that runs and controls every llmswitchboard*.yaml profile "
                                        "in --base-dir (each with its own log, traces, cache and trace project)")
-    tray.add_argument("--base-dir", help="folder that holds the llmgateway*.yaml profiles and .env; remembered on Windows")
+    tray.add_argument("--base-dir", help="folder that holds the llmswitchboard*.yaml profiles and .env; remembered on Windows")
     tray.add_argument("--env-file", default=".env", help="relative to --base-dir; provider keys for every profile")
     tray.add_argument("--search-port", type=int, default=3999,
-                      help="port of the trace search for all profiles (`llmgateway search`); 0 turns it off")
+                      help="port of the trace search for all profiles (`llmswitchboard search`); 0 turns it off")
     search = sub.add_parser("search", help="trace search page for every profile in --base-dir (no gateway needed)")
-    search.add_argument("--base-dir", default=".", help="folder that holds the llmgateway*.yaml profiles")
+    search.add_argument("--base-dir", default=".", help="folder that holds the llmswitchboard*.yaml profiles")
     search.add_argument("--host", default="127.0.0.1")
     search.add_argument("--port", type=int, default=3999)
     search.add_argument("--env-file", default=".env", help="relative to --base-dir; WANDB_API_KEY")
     search.add_argument("--parent-pid", type=int, help=argparse.SUPPRESS)
-    service = sub.add_parser("service", help="run every llmgateway*.yaml profile in --base-dir in the background, "
+    service = sub.add_parser("service", help="run every llmswitchboard*.yaml profile in --base-dir in the background, "
                                              "plus trace search: on Windows one tray icon started at logon (no admin "
                                              "needed), on Linux one systemd user unit per profile")
     service.add_argument("action", choices=["install", "uninstall", "start", "stop", "restart", "status", "print"])
     service.add_argument("--port", type=int, help=argparse.SUPPRESS)  # older single-gateway service; ignored
     service.add_argument("--host", help=argparse.SUPPRESS)
     service.add_argument("--config", help=argparse.SUPPRESS)
-    service.add_argument("--base-dir", help="the folder holding llmgateway*.yaml and .env; remembered on Windows")
-    service.add_argument("--env-file", default=".env", help="holds LLMGATEWAY_API_KEY and provider keys")
+    service.add_argument("--base-dir", help="the folder holding llmswitchboard*.yaml and .env; remembered on Windows")
+    service.add_argument("--env-file", default=".env", help="holds LLMSWITCHBOARD_API_KEY and provider keys")
     service.add_argument("--search-port", type=int, default=3999,
                          help="port of the trace search for all profiles; 0 turns it off")
     trace_last = sub.add_parser("trace-last", help="show the most recent traced run")
-    trace_last.add_argument("--config", default="llmgateway.example.yaml")
+    trace_last.add_argument("--config", default="llmswitchboard.example.yaml")
     trace_last.add_argument("--json", action="store_true")
     trace_last.add_argument("--content", action="store_true", help="print the latest input and output")
     trace_last.add_argument("--html", action="store_true", help="render the latest input and output as HTML")
@@ -190,37 +192,37 @@ def main(argv: list[str] | None = None) -> int:
                          help="global: one user-level setting shared by every gateway; "
                               "local: this directory only, overrides global (default: global)")
     project.add_argument("--reset", action="store_true", help="clear the project chosen in --scope")
-    project.add_argument("--config", default="llmgateway.example.yaml")
+    project.add_argument("--config", default="llmswitchboard.example.yaml")
     project.add_argument("--url", help="instead of the shared file, call a running gateway, e.g. http://127.0.0.1:4001 "
-                                       "(uses LLMGATEWAY_API_KEY)")
+                                       "(uses LLMSWITCHBOARD_API_KEY)")
     project.add_argument("--port", type=int, help="shortcut for --url http://127.0.0.1:PORT")
     project.add_argument("--env-file", default=".env")
     traces = sub.add_parser("traces", help="render calls stored in W&B Weave as HTML (request, response, cost)")
     traces.add_argument("--project", help="default: the active project, else the config's weave project")
     traces.add_argument("--url", help="ask the gateway running here which project it traces to, "
-                                      "e.g. http://127.0.0.1:4002 (needs LLMGATEWAY_API_KEY)")
+                                      "e.g. http://127.0.0.1:4002 (needs LLMSWITCHBOARD_API_KEY)")
     traces.add_argument("--port", type=int, help="shortcut for --url http://127.0.0.1:PORT")
     traces.add_argument("--entity")
     traces.add_argument("--limit", type=int, default=20)
     traces.add_argument("--search", "-q", help="only requests whose prompt/response/model contains these words")
     traces.add_argument("--model", help="only requests whose model name contains this")
-    traces.add_argument("--profile", help="only requests served by this tray profile, e.g. llmgateway2")
+    traces.add_argument("--profile", help="only requests served by this tray profile, e.g. llmswitchboard2")
     traces.add_argument("--status", help="only this status, e.g. succeeded or failed")
     traces.add_argument("--since", help="only newer than 30m / 2h / 7d, or an ISO date")
     traces.add_argument("--min-cost", type=float, help="only requests costing at least this many dollars")
     traces.add_argument("--scan", type=int, default=3000, help="recent calls to search through when filtering")
     traces.add_argument("--output", "-o", help="write HTML here instead of stdout")
-    traces.add_argument("--config", default="llmgateway.example.yaml")
+    traces.add_argument("--config", default="llmswitchboard.example.yaml")
     traces.add_argument("--env-file", default=".env")
     args = parser.parse_args(argv)
     if args.command == "service":
-        from llmgateway import service as svc
+        from llmswitchboard import service as svc
 
         base_dir = Path(args.base_dir or svc.remembered_config_dir() or ".").resolve()
         env_path = Path(args.env_file)
         env_path = env_path if env_path.is_absolute() else base_dir / env_path
         if os.name == "nt":  # one tray for the folder: every profile in it
-            from llmgateway.tray import profile_files
+            from llmswitchboard.tray import profile_files
 
             cmd = svc.tray_command(base_dir, args.env_file, args.search_port)
             if args.action == "print":
@@ -229,21 +231,21 @@ def main(argv: list[str] | None = None) -> int:
             if args.action == "install":
                 found = profile_files(base_dir)
                 if not found:
-                    print(f"error: no llmgateway*.yaml in {base_dir} (use --base-dir to point at the folder "
+                    print(f"error: no llmswitchboard*.yaml in {base_dir} (use --base-dir to point at the folder "
                           f"that holds your configs)", file=sys.stderr)
                     return 2
                 try:
                     import PIL  # noqa: F401
                     import pystray  # noqa: F401
                 except ImportError as exc:
-                    print(f"error: install llmgateway[tray] for the tray icon ({exc})", file=sys.stderr)
+                    print(f"error: install llmswitchboard[tray] for the tray icon ({exc})", file=sys.stderr)
                     return 2
                 print("profiles: " + ", ".join(p.name for p in found))
             if args.action == "restart":
                 return svc.manage("stop", cmd, base_dir) or svc.manage("start", cmd, base_dir)
             return svc.manage(args.action, cmd, base_dir)
         if args.port or args.host or args.config:
-            print("note: --port, --host and --config are ignored; each llmgateway*.yaml in --base-dir is a "
+            print("note: --port, --host and --config are ignored; each llmswitchboard*.yaml in --base-dir is a "
                   "profile with its own server: {host, port}", file=sys.stderr)
         if args.action in {"install", "print"}:
             try:
@@ -252,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"error: {exc}", file=sys.stderr)
                 return 2
             if not units:
-                print(f"error: no llmgateway*.yaml in {base_dir} (use --base-dir to point at the folder "
+                print(f"error: no llmswitchboard*.yaml in {base_dir} (use --base-dir to point at the folder "
                       f"that holds your configs)", file=sys.stderr)
                 return 2
             if args.action == "print":
@@ -260,21 +262,21 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"# {svc.unit_dir() / name}\n{text}")
                 return 0
             if not env_path.is_file():
-                print(f"note: {env_path} does not exist yet; put provider keys (and LLMGATEWAY_API_KEY for "
-                      f"other machines) there, then run: llmgateway service restart", file=sys.stderr)
+                print(f"note: {env_path} does not exist yet; put provider keys (and LLMSWITCHBOARD_API_KEY for "
+                      f"other machines) there, then run: llmswitchboard service restart", file=sys.stderr)
         return svc.manage_linux(args.action, units if args.action == "install" else {})
     if args.command == "search":
         base = Path(args.base_dir).resolve()
         env_path = Path(args.env_file)
         load_env_file(env_path if env_path.is_absolute() else base / env_path)
-        key = os.getenv("LLMGATEWAY_API_KEY")
+        key = os.getenv("LLMSWITCHBOARD_API_KEY")
         if not key and args.host not in {"127.0.0.1", "localhost", "::1"}:
-            parser.error(f"set LLMGATEWAY_API_KEY: --host {args.host} accepts other machines")
+            parser.error(f"set LLMSWITCHBOARD_API_KEY: --host {args.host} accepts other machines")
         try:
             import uvicorn
-            from llmgateway.search import create_search_app
+            from llmswitchboard.search import create_search_app
         except ImportError as exc:
-            parser.error(f"install llmgateway[server] ({exc})")
+            parser.error(f"install llmswitchboard[server] ({exc})")
         if args.parent_pid:
             exit_with_parent(args.parent_pid)
         shown = "localhost" if args.host in {"0.0.0.0", "::"} else args.host
@@ -282,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
         uvicorn.run(create_search_app(base, key), host=args.host, port=args.port)
         return 0
     if args.command == "run":
-        from llmgateway.tray import run_foreground
+        from llmswitchboard.tray import run_foreground
 
         workdir = Path(args.base_dir).resolve()
         env_path = Path(args.env_file)
@@ -290,8 +292,8 @@ def main(argv: list[str] | None = None) -> int:
         load_env_file(env_path)  # every profile's `serve` inherits these (and also reads --env-file itself)
         return run_foreground(workdir, env_path, args.search_port, args.profile)
     if args.command == "tray":
-        from llmgateway import service as svc
-        from llmgateway.tray import run_tray
+        from llmswitchboard import service as svc
+        from llmswitchboard.tray import run_tray
 
         workdir = Path(args.base_dir or svc.remembered_config_dir() or ".").resolve()
         env_path = Path(args.env_file)
@@ -314,7 +316,7 @@ def main(argv: list[str] | None = None) -> int:
     load_env_file(getattr(args, "env_file", ".env"))
 
     if args.command in {"project", "traces"}:
-        from llmgateway.config import load_config, project_files
+        from llmswitchboard.config import load_config, project_files
 
         config = load_config(args.config) if args.config and Path(args.config).is_file() else {}
         trace_cfg = config.get("trace") or {}
@@ -332,7 +334,7 @@ def main(argv: list[str] | None = None) -> int:
             return saved("local") or saved("global")
 
         if args.command == "project":
-            from llmgateway.tracing import normalize_project
+            from llmswitchboard.tracing import normalize_project
 
             base = gateway_url(args.url, args.port)
             if base:
@@ -351,12 +353,12 @@ def main(argv: list[str] | None = None) -> int:
                     return 2
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(json.dumps({"project": name}), encoding="utf-8")
-            print(active_project() or f"(config default: {weave_cfg.get('project', 'llmgateway')})")
+            print(active_project() or f"(config default: {weave_cfg.get('project', 'llmswitchboard')})")
             for scope in ("local", "global"):
                 print(f"  {scope:<6} {saved(scope) or '-'}  ({files[scope]})", file=sys.stderr)
             return 0
 
-        from llmgateway.traceview import fetch_calls, render
+        from llmswitchboard.traceview import fetch_calls, render
 
         base = gateway_url(args.url, args.port)
         if base:  # let the running gateway search its own traces (with its own W&B login)
@@ -377,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(page)
             return 0
         name = args.project or active_project() or weave_cfg.get("project", "llmgateway")
-        from llmgateway.traceview import matcher
+        from llmswitchboard.traceview import matcher
 
         try:
             keep = matcher(args.search, args.model, args.status, args.since, args.min_cost, profile=args.profile)
@@ -396,8 +398,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "trace-last":
-        from llmgateway.config import load_config
-        from llmgateway.folders import state_folder
+        from llmswitchboard.config import load_config
+        from llmswitchboard.folders import state_folder
 
         config = load_config(args.config) if args.config else {}
         path = Path((config.get("trace") or {}).get("path") or state_folder() / "traces.jsonl").expanduser()
@@ -414,8 +416,8 @@ def main(argv: list[str] | None = None) -> int:
             record = latest[-1]
             input_text = html.escape(json.dumps(record.get("input"), indent=2, ensure_ascii=False))
             output_text = html.escape(str(record.get("output") or ""))
-            print(f"<!doctype html><meta charset='utf-8'><title>llmgateway trace</title>"
-                  f"<h1>Latest llmgateway trace</h1><h2>Input</h2><pre>{input_text}</pre>"
+            print(f"<!doctype html><meta charset='utf-8'><title>llmswitchboard trace</title>"
+                  f"<h1>Latest llmswitchboard trace</h1><h2>Input</h2><pre>{input_text}</pre>"
                   f"<h2>Output</h2><pre>{output_text}</pre>")
         elif args.content:
             record = latest[-1]
@@ -427,30 +429,30 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "serve":
-        from llmgateway.config import build_client
+        from llmswitchboard.config import build_client
 
         args.host, args.port = server_options(args.config, args.host, args.port)
-        key = os.getenv("LLMGATEWAY_API_KEY")
+        key = os.getenv("LLMSWITCHBOARD_API_KEY")
         if not key and args.host not in {"127.0.0.1", "localhost", "::1"}:
-            parser.error(f"set LLMGATEWAY_API_KEY: --host {args.host} accepts other machines "
+            parser.error(f"set LLMSWITCHBOARD_API_KEY: --host {args.host} accepts other machines "
                          "(callers on this machine need no key)")
         try:
             import uvicorn
-            from llmgateway.responses import create_app
+            from llmswitchboard.responses import create_app
         except ImportError as exc:
-            parser.error(f"install llmgateway[server] ({exc})")
+            parser.error(f"install llmswitchboard[server] ({exc})")
         if args.parent_pid:
             exit_with_parent(args.parent_pid)
         client = build_client(args.config or {}, env_file=None, policy_file=args.policy_file)
         shown = "localhost" if args.host in {"0.0.0.0", "::"} else args.host
         print(f"gateway:      http://{shown}:{args.port}/v1\ntrace search: http://{shown}:{args.port}/traces",
               file=sys.stderr)
-        profile = os.getenv("LLMGATEWAY_PROFILE") or None  # set by the tray: tags every request
+        profile = os.getenv("LLMSWITCHBOARD_PROFILE") or None  # set by the tray: tags every request
         uvicorn.run(create_app(client, args.model, key, profile=profile), host=args.host, port=args.port)
         return 0
 
     if args.command == "proxy":
-        from llmgateway.proxy import run_proxy
+        from llmswitchboard.proxy import run_proxy
 
         try:
             return run_proxy(args.host, args.port, args.config, write_only=args.write_config_only)

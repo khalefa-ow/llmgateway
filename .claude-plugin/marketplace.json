@@ -1,12 +1,12 @@
 {
-  "name": "llmgateway",
-  "description": "The llmgateway skill for projects that call LLMs through llmgateway",
+  "name": "llmswitchboard",
+  "description": "The llmswitchboard skill for projects that call LLMs through llmswitchboard",
   "owner": { "name": "khalefa-ow" },
   "plugins": [
     {
-      "name": "llmgateway",
+      "name": "llmswitchboard",
       "source": "./",
-      "description": "How to call LLMs through llmgateway: the HTTP gateway and the Python library"
+      "description": "How to call LLMs through llmswitchboard: the HTTP gateway and the Python library"
     }
   ]
 }

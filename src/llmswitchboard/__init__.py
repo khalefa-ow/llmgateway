@@ -1,7 +1,11 @@
-"""llmgateway: call any model through its cheapest route, with tracing and caching."""
+"""llmswitchboard: call any model through its cheapest route, with tracing and caching."""
 
-from llmgateway.cache import ResponseCache, stable_hash
-from llmgateway.catalog import (
+from llmswitchboard.legacy import adopt_env
+
+adopt_env()  # before the modules below read their settings
+
+from llmswitchboard.cache import ResponseCache, stable_hash
+from llmswitchboard.catalog import (
     PROVIDERS,
     JsonFetcher,
     LiteLLMPriceSource,
@@ -10,23 +14,23 @@ from llmgateway.catalog import (
     ProviderSpec,
     StaticPriceSource,
 )
-from llmgateway.client import (
+from llmswitchboard.client import (
     CompletionResult,
     LiteLLMTransport,
     LLMClient,
     SubscriptionProxy,
     TransportResult,
 )
-from llmgateway.config import build_client, load_config, policy_from_config
-from llmgateway.names import ModelName, canonical_key, parse_model_name, parse_query
-from llmgateway.selector import (
+from llmswitchboard.config import build_client, load_config, policy_from_config
+from llmswitchboard.names import ModelName, canonical_key, parse_model_name, parse_query
+from llmswitchboard.selector import (
     DEFAULT_PROVIDERS,
     NoOfferError,
     RankedOffer,
     RouteSelector,
     SelectionPolicy,
 )
-from llmgateway.tracing import JsonlTraceSink, PrintTraceSink, Tracer, TraceRecord, WandbTraceSink, WeaveTraceSink
+from llmswitchboard.tracing import JsonlTraceSink, PrintTraceSink, Tracer, TraceRecord, WandbTraceSink, WeaveTraceSink
 
 __all__ = [
     "DEFAULT_PROVIDERS",

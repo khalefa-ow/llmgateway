@@ -1,11 +1,11 @@
 ---
-name: llmgateway
-description: Use when code in this project calls LLMs through the llmgateway package or a running llmgateway gateway - LLMClient.complete / build_client, model names (sub/openai/..., sub/anthropic/..., @fp8, :free), the HTTP gateway (/v1/responses, /v1/messages, /v1/audio/*), local Whisper, profiles and policy.providers, .env keys, trace tags and trace search. Also for adding llmgateway to a project, or debugging "No eligible route", 403 policy refusals and missing keys.
+name: llmswitchboard
+description: Use when code in this project calls LLMs through the LLMSwitchboard package or a running LLMSwitchboard gateway - LLMClient.complete / build_client, model names (sub/openai/..., sub/anthropic/..., @fp8, :free), the HTTP gateway (/v1/responses, /v1/messages, /v1/audio/*), local Whisper, profiles and policy.providers, .env keys, trace tags and trace search. Also for adding LLMSwitchboard to a project, or debugging "No eligible route", 403 policy refusals and missing keys.
 ---
 
-# llmgateway
+# LLMSwitchboard
 
-llmgateway sends each LLM call to the **cheapest acceptable route** (OpenRouter endpoints, direct
+LLMSwitchboard sends each LLM call to the **cheapest acceptable route** (OpenRouter endpoints, direct
 OpenAI / Anthropic / DeepSeek and other LiteLLM providers, or a ChatGPT / Claude subscription at $0),
 falls back to the next route on failure, and records metadata traces. A project uses it in one of two ways:
 
@@ -20,7 +20,7 @@ returns 200): keys stay in the gateway's `.env`, and every call shows up in trac
 ## Gateway: call it over HTTP
 
 Callers on the same machine need **no key**. From another machine send
-`Authorization: Bearer $LLMGATEWAY_API_KEY` (Claude SDKs: header `x-llmgateway-key`). Each profile is its
+`Authorization: Bearer $LLMSWITCHBOARD_API_KEY` (Claude SDKs: header `x-llmswitchboard-key`). Each profile is its
 own port (4001, 4002, ...); trace search for all of them is on 3999.
 
 ### Any model, cheapest route: OpenAI Responses API
@@ -92,14 +92,14 @@ Find them at `http://127.0.0.1:3999` or `GET http://127.0.0.1:3999/v1/admin/trac
 ## Library: call it in-process
 
 ```bash
-uv add "llmgateway @ git+https://github.com/khalefa-ow/llmgateway"
-# extras as needed: llmgateway[wandb], [weave], [codex] (ChatGPT subscription), [proxy] (Claude subscription)
+uv add "llmswitchboard @ git+https://github.com/khalefa-ow/llmgateway"
+# extras as needed: llmswitchboard[wandb], [weave], [codex] (ChatGPT subscription), [proxy] (Claude subscription)
 ```
 
 ```python
-from llmgateway import build_client, NoOfferError
+from llmswitchboard import build_client, NoOfferError
 
-client = build_client("llmgateway.yaml")   # also loads ./.env; existing environment variables win
+client = build_client("llmswitchboard.yaml")   # also loads ./.env; existing environment variables win
 try:
     result = client.complete(
         "deepseek-chat",
@@ -112,7 +112,7 @@ except NoOfferError:
 print(result.content, result.offer.label, result.priced_cost, result.reported_cost, result.cached)
 ```
 
-- `client.quote(model)` lists ranked routes without calling anything; `uv run llmgateway quote MODEL`
+- `client.quote(model)` lists ranked routes without calling anything; `uv run llmswitchboard quote MODEL`
   does the same from the shell.
 - `complete(..., policy={"providers": ["openai"]})` overrides the policy for one call;
   `use_cache=False` skips the response cache for one call.
@@ -137,7 +137,7 @@ A plain name also tries subscriptions first, at $0, when the policy lists `sub`,
 
 ## Configuration
 
-A profile is one YAML file (gateway profiles are `llmgateway*.yaml` in one folder, each with its own
+A profile is one YAML file (gateway profiles are `llmswitchboard*.yaml` in one folder, each with its own
 `server.port`). Minimal:
 
 ```yaml
@@ -153,9 +153,9 @@ cache: {enabled: false}                         # response cache stores outputs 
 `.env` next to the profiles: one `NAME=value` per line, the first line for a name wins, a missing line
 break corrupts the entry before it. Common names: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
 `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `WANDB_API_KEY` (W&B / Weave traces),
-`LLMGATEWAY_API_KEY` (callers from other machines), `CLAUDE_CODE_OAUTH_TOKEN` (Claude subscription).
+`LLMSWITCHBOARD_API_KEY` (callers from other machines), `CLAUDE_CODE_OAUTH_TOKEN` (Claude subscription).
 The ChatGPT subscription needs no key: it uses LiteLLM's saved login. After changing a profile or `.env`,
-restart the gateway (tray **Restart**, or `llmgateway service restart`).
+restart the gateway (tray **Restart**, or `llmswitchboard service restart`).
 
 ## Debugging
 
@@ -163,7 +163,7 @@ restart the gateway (tray **Restart**, or `llmgateway service restart`).
 | --- | --- |
 | 400 `No eligible route` / `NoOfferError` | The model has no route the policy allows: missing provider key with `require_credentials: true`, a provider not in `policy.providers`, or a misspelled model |
 | 403 `does not allow ...` | `policy.providers` lacks that provider (`anthropic`, `sub/anthropic`, `openai`, `groq`, ...) |
-| 401 `Invalid gateway key` | Caller is on another machine and sent no or the wrong `LLMGATEWAY_API_KEY` |
+| 401 `Invalid gateway key` | Caller is on another machine and sent no or the wrong `LLMSWITCHBOARD_API_KEY` |
 | 404 `{"detail":"Not Found"}` or `Not found` | Wrong path (e.g. `/v1/chat/completions`, or `/v1` added to an Anthropic base URL), or an old gateway build |
 | 502 | Every route failed; the gateway log has the provider error: `gateway-data/profiles/<profile>/server.log` |
 | Slow first audio call | Local Whisper downloading and loading the model size |

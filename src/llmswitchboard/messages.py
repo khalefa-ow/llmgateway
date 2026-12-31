@@ -15,14 +15,15 @@ from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import Any
 
-from llmgateway.catalog import Offer
-from llmgateway.client import SUBSCRIPTION_SOURCE, TransportResult, split_subscription_providers
+from llmswitchboard import legacy
+from llmswitchboard.catalog import Offer
+from llmswitchboard.client import SUBSCRIPTION_SOURCE, TransportResult, split_subscription_providers
 
-UPSTREAM_ENV = "LLMGATEWAY_ANTHROPIC_URL"
+UPSTREAM_ENV = "LLMSWITCHBOARD_ANTHROPIC_URL"
 DEFAULT_UPSTREAM = "https://api.anthropic.com"
 # Not forwarded: hop-by-hop and transport headers, and the gateway's own (key, trace tags).
 DROP_REQUEST = {"host", "content-length", "connection", "keep-alive", "transfer-encoding", "te", "upgrade",
-                "accept-encoding", "x-llmgateway-key"}
+                "accept-encoding", "x-llmswitchboard-key", legacy.KEY_HEADER}
 DROP_RESPONSE = {"content-length", "connection", "keep-alive", "transfer-encoding", "content-encoding", "date", "server"}
 TIMEOUT = 600.0
 

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from llmgateway.folders import state_folder
+from llmswitchboard.folders import state_folder
 
 
 @dataclass
@@ -236,7 +236,7 @@ class Tracer:
         self.project = name
 
     def sync_project(self) -> None:
-        """Pick up a project change written by another process (e.g. ``llmgateway project``)."""
+        """Pick up a project change written by another process (e.g. ``llmswitchboard project``)."""
 
         if not self.project_files or self._stamp() == self._project_stamp:
             return
